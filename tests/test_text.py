@@ -2,7 +2,6 @@ import pytest
 
 from bot.db.models import User
 from bot.repo.settings import SPEC_BY_KEY, SettingError, parse_value
-from bot.services.gamification import Difficulty, difficulty
 from bot.services.normalize import normalize_answer
 from bot.services.text import TextError, clean_text, has_link, validate_text
 from bot.views import contact, contact_card
@@ -73,14 +72,6 @@ def test_html_is_escaped_in_cards() -> None:
     assert "<script>" not in card and "&lt;script&gt;&amp;" in card
     assert "&lt;b&gt;x&lt;/b&gt;" in contact(u)
     assert 'tg://user?id=42"' in contact(u)
-
-
-def test_difficulty() -> None:
-    assert difficulty(2, 0) == Difficulty.NEW
-    assert difficulty(10, 7) == Difficulty.EASY
-    assert difficulty(10, 4) == Difficulty.MEDIUM
-    assert difficulty(10, 1) == Difficulty.HARD
-    assert difficulty(20, 1) == Difficulty.LEGENDARY
 
 
 def test_setting_parse() -> None:

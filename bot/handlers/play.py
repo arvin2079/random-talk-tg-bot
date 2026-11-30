@@ -27,7 +27,6 @@ from bot.keyboards.quiz import (
 from bot.provinces import name as province_name
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
-from bot.services.gamification import difficulty
 from bot.services.judge import Judge, JudgeItem, JudgeUnavailable
 from bot.services.limits import Limits
 from bot.services.matching import (
@@ -69,7 +68,6 @@ def card_text(quiz: Quiz, owner: User, left: int, mine: int, max_att: int) -> st
         bio=escape(owner.bio or "—"),  # owner text → always HTML-escaped
         n=fa(quiz.question_count),
         k=fa(quiz.min_correct),
-        difficulty=S.DIFFICULTY[difficulty(quiz.attempts_count, quiz.passes_count).value],
         attempts=fa(quiz.attempts_count),
         passes=fa(quiz.passes_count),
         mine=fa(mine),
@@ -235,7 +233,6 @@ async def show_bookmarks(
                     sex=S.SEX_ICON.get(o.sex or "", "❔"),
                     n=fa(q.question_count),
                     k=fa(q.min_correct),
-                    difficulty=S.DIFFICULTY[difficulty(q.attempts_count, q.passes_count).value],
                 ),
             )
             for q, o in rows

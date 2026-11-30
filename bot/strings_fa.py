@@ -137,8 +137,7 @@ STATUS = {"active": "🟢 فعال", "paused": "⏸ متوقف", "hidden": "🚫
 QUIZ_DETAIL = (
     "📋 <b>کوییز {id}</b> — {status}\n\n{items}\n\n"
     "🎯 حد قبولی: {k} از {n}\n"
-    "👥 تلاش‌ها: {attempts} • ✅ قبولی‌ها: {passes}\n"
-    "📊 سختی: {difficulty}"
+    "👥 تلاش‌ها: {attempts} • ✅ قبولی‌ها: {passes}"
 )
 BTN_PAUSE = "⏸ توقف"
 BTN_RESUME = "▶️ فعال‌سازی"
@@ -151,14 +150,6 @@ CHOOSE_QUESTION = "جواب کدام سؤال را ویرایش می‌کنی؟"
 ASK_NEW_ANSWER = "✏️ جواب جدیدِ سؤال {i} را بفرست:\n\n<i>{q}</i>"
 ANSWER_UPDATED = "✅ جواب به‌روز شد."
 HIDDEN_CANT_RESUME = "این کوییز را مدیریت مخفی کرده و قابل فعال‌سازی نیست."
-
-DIFFICULTY = {
-    "new": "🆕 تازه",
-    "easy": "🟢 آسان",
-    "medium": "🟡 متوسط",
-    "hard": "🔴 سخت",
-    "legendary": "🔥 تقریباً غیرممکن",
-}
 
 # ---------- play ----------
 PLAY_QUOTA_DONE = (
@@ -176,7 +167,6 @@ PLAY_CARD = (
     "📝 <b>bio سازنده:</b>\n<i>{bio}</i>\n\n"
     "❓ تعداد سؤال: {n}\n"
     "🎯 برای قبولی: {k} جواب درست\n"
-    "📊 سختی: {difficulty}\n"
     "👥 تلاش‌ها: {attempts} • ✅ قبولی: {passes}\n"
     "🔁 فرصت‌های تو: {mine} از {max} استفاده شده\n"
     "⚡️ سهمیهٔ امروزت: {left} کوییز"
@@ -192,7 +182,7 @@ UNSAVED = "از ذخیره‌ها حذف شد."
 BOOKMARK_LIMIT = "حداکثر {n} کوییز می‌توانی ذخیره کنی؛ اول چندتا را حل یا حذف کن."
 BOOKMARKS_EMPTY = "🔖 هیچ کوییز ذخیره‌شده‌ای نداری.\nموقع حل کوییز، «🔖 ذخیره برای بعد» را بزن."
 BOOKMARKS_TITLE = "🔖 <b>کوییزهای ذخیره‌شده</b> ({n})"
-BOOKMARK_ITEM = "{sex} • {n} سؤال • قبولی با {k} • {difficulty}"
+BOOKMARK_ITEM = "{sex} • {n} سؤال • قبولی با {k}"
 ATTEMPTS_NOTE = "\n\n⚠️ <i>هر کوییز را حداکثر {max} بار می‌توانی حل کنی.</i>"
 SKIP_LIMIT = "امروز به سقفِ «بعدی» رسیدی."
 QUESTION_N = "❓ <b>سؤال {i} از {n}</b>\n\n{q}"

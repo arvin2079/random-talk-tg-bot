@@ -100,7 +100,7 @@ uv run alembic revision --autogenerate -m "..."   # after changing bot/db/models
 | `bot/handlers/` | Message and button handlers. |
 | `dashboard/` | Web admin dashboard: FastAPI app, login security, templates. |
 | `bot/middlewares/` | Code that runs before every handler: private chats only, rate limits, DB session, user and ban check, required-channel check, signup check. |
-| `bot/services/` | AI judge, quiz matching, daily limits, membership checks, text cleanup and validation, quiz difficulty badge. |
+| `bot/services/` | AI judge, quiz matching, daily limits, membership checks, text cleanup and validation. |
 | `bot/repo/` | Database queries and the runtime settings. |
 
 ## Security notes

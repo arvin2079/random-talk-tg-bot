@@ -18,7 +18,6 @@ from bot.keyboards.quiz import (
 )
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
-from bot.services.gamification import difficulty
 from bot.services.text import validate_text
 from bot.states import EditQuiz
 from bot.views import fa, text_error
@@ -51,7 +50,6 @@ async def _detail_text(session: AsyncSession, quiz: Quiz) -> str:
         n=fa(quiz.question_count),
         attempts=fa(quiz.attempts_count),
         passes=fa(quiz.passes_count),
-        difficulty=S.DIFFICULTY[difficulty(quiz.attempts_count, quiz.passes_count).value],
     )
 
 
