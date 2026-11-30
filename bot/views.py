@@ -4,7 +4,6 @@ from html import escape
 
 from bot import strings_fa as S
 from bot.db.models import User
-from bot.services.gamification import level_for
 from bot.services.normalize import to_persian_digits
 from bot.services.text import TextError
 
@@ -19,7 +18,7 @@ def contact(user: User) -> str:
 def contact_card(user: User) -> str:
     return S.CONTACT_CARD.format(
         sex=S.SEX_ICON.get(user.sex or "", "❔"),
-        level=to_persian_digits(level_for(user.points)),
+        name=S.CONTACT_NAME.format(name=escape(user.display_name)) if user.display_name else "",
         contact=contact(user),
         bio=escape(user.bio or "—"),
     )

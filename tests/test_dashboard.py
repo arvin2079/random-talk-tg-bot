@@ -32,8 +32,8 @@ async def client(tmp_path: Any) -> AsyncIterator[httpx.AsyncClient]:
     async with sm() as s, s.begin():
         s.add_all(
             [
-                User(id=1, username="owner_one", first_name="Sara", sex="female", bio="عاشق کتاب", onboarded_at=now, points=50),
-                User(id=2, username="player_two", first_name="Ali", sex="male", bio="=HYPERLINK(\"x\")", onboarded_at=now, points=5),
+                User(id=1, username="owner_one", first_name="Sara", sex="female", bio="عاشق کتاب", onboarded_at=now, display_name="سارا جون"),
+                User(id=2, username="player_two", first_name="Ali", sex="male", bio="=HYPERLINK(\"x\")", onboarded_at=now),
                 User(id=3, username="evil", first_name="<script>alert(1)</script>", sex="male", bio="100% real", onboarded_at=now, is_banned=True),
             ]
         )  # fmt: skip
@@ -109,9 +109,12 @@ async def test_user_search_filter_sort(client: httpx.AsyncClient) -> None:
     html = (await client.get("/users?q=owner")).text
     assert "owner_one" in html and "player_two" not in html
     assert "owner_one" not in (await client.get("/users?status=banned")).text
-    # Sorting by points, ascending: player_two (5) appears before owner_one (50).
-    asc = (await client.get("/users?sort=points&dir=asc&status=active")).text
-    assert asc.index("player_two") < asc.index("owner_one")
+    # Sorting by id, descending: player_two (2) appears before owner_one (1).
+    desc = (await client.get("/users?sort=id&dir=desc&status=active")).text
+    assert desc.index("player_two") < desc.index("owner_one")
+    # The optional chosen name is searchable and shown.
+    named = (await client.get("/users?q=سارا")).text
+    assert "owner_one" in named and "player_two" not in named
     # Unknown sort/filter values are ignored, not errors.
     assert (await client.get("/users?sort=DROP%20TABLE&status=hax&per=7")).status_code == 200
     # LIKE wildcards in the search box are literal characters.

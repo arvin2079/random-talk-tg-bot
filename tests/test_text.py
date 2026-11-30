@@ -2,7 +2,7 @@ import pytest
 
 from bot.db.models import User
 from bot.repo.settings import SPEC_BY_KEY, SettingError, parse_value
-from bot.services.gamification import Difficulty, difficulty, level_for, points_for_level
+from bot.services.gamification import Difficulty, difficulty
 from bot.services.normalize import normalize_answer
 from bot.services.text import TextError, clean_text, has_link, validate_text
 from bot.views import contact, contact_card
@@ -68,19 +68,11 @@ def test_validate_text_errors() -> None:
 
 
 def test_html_is_escaped_in_cards() -> None:
-    u = User(id=42, username=None, first_name="<b>x</b>", sex="male", bio="<script>&", points=0)
+    u = User(id=42, username=None, first_name="<b>x</b>", sex="male", bio="<script>&")
     card = contact_card(u)
     assert "<script>" not in card and "&lt;script&gt;&amp;" in card
     assert "&lt;b&gt;x&lt;/b&gt;" in contact(u)
     assert 'tg://user?id=42"' in contact(u)
-
-
-def test_levels() -> None:
-    assert level_for(0) == 1
-    assert level_for(24) == 1
-    assert level_for(25) == 2
-    assert level_for(100) == 3
-    assert points_for_level(level_for(300)) <= 300 < points_for_level(level_for(300) + 1)
 
 
 def test_difficulty() -> None:

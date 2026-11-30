@@ -23,7 +23,7 @@
 <table class="table">
   <thead><tr>
     {{ sort_th('زمان', 'date', p) }}<th>پاسخ‌دهنده</th><th></th><th>سازندهٔ کوییز</th>
-    {{ sort_th('کوییز', 'quiz', p) }}{{ sort_th('تلاش', 'no', p) }}{{ sort_th('امتیاز', 'score', p) }}<th>نتیجه</th><th></th>
+    {{ sort_th('کوییز', 'quiz', p) }}{{ sort_th('تلاش', 'no', p) }}{{ sort_th('نمره', 'score', p) }}<th>نتیجه</th><th></th>
   </tr></thead>
   <tbody>
   {% for r in page.rows %}{% set a = r.Attempt %}

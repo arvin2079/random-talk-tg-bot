@@ -61,8 +61,7 @@ What it manages:
   and a daily cap on AI calls. Changes reach the bot within a minute.
 - **Quizzes:** every quiz with its questions and the owner's correct answers, plus every attempt:
   who answered, what they wrote for each question, the AI's verdict, and the score.
-  **Revoke** removes that user's unlock on the quiz (from both people's lists) and takes back its
-  points. The user still can't answer that quiz again. Contact messages already delivered can't be un-sent.
+  **Revoke** removes that user's unlock on the quiz (from both people's lists). The user still can't answer that quiz again. Contact messages already delivered can't be un-sent.
   Quizzes can also be hidden, shown again, or deleted.
 - **Users:** search, ban or unban, change sex, see their quizzes and the quizzes they answered, dismiss reports.
   Ban/unban buttons also appear next to users on the quiz, user-list and reports pages.
@@ -101,7 +100,7 @@ uv run alembic revision --autogenerate -m "..."   # after changing bot/db/models
 | `bot/handlers/` | Message and button handlers. |
 | `dashboard/` | Web admin dashboard: FastAPI app, login security, templates. |
 | `bot/middlewares/` | Code that runs before every handler: private chats only, rate limits, DB session, user and ban check, required-channel check, signup check. |
-| `bot/services/` | AI judge, quiz matching, daily limits, membership checks, text cleanup and validation, points and levels. |
+| `bot/services/` | AI judge, quiz matching, daily limits, membership checks, text cleanup and validation, quiz difficulty badge. |
 | `bot/repo/` | Database queries and the runtime settings. |
 
 ## Security notes

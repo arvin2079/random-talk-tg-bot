@@ -59,7 +59,7 @@ FLASH = {
     "invalid": "❌ مقدار نامعتبر.",
     "banned": "🔨 کاربر بن شد؛ دیگر نمی‌تواند از ربات استفاده کند و سؤال‌هایش مخفی شد.",
     "unbanned": "♻️ بن کاربر برداشته شد.",
-    "revoked": "🚫 دسترسی این کاربر به این سؤال لغو شد (آشنایی حذف و امتیازها برگشت داده شد).",
+    "revoked": "🚫 دسترسی این کاربر به این سؤال لغو شد (آشنایی حذف شد).",
     "bad_login": "نام کاربری یا رمز عبور اشتباه است.",
     "locked": "⛔️ به دلیل تلاش‌های ناموفق زیاد، ورود از این آدرس موقتاً مسدود است.",
     "expired": "نشست شما منقضی شد؛ دوباره وارد شوید.",
@@ -349,9 +349,9 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
         if export:
             return csv_response(
                 "users",
-                ["id", "username", "name", "sex", "province", "pref", "points", "quizzes", "attempts", "passes",
+                ["id", "username", "telegram_name", "chosen_name", "sex", "province", "pref", "quizzes", "attempts", "passes",
                  "received", "referrals", "open_reports", "banned", "deleted", "created", "last_seen", "bio"],
-                [[r.User.id, r.User.username, r.User.first_name, r.User.sex, r.User.province, r.User.see_pref, r.User.points,
+                [[r.User.id, r.User.username, r.User.first_name, r.User.display_name, r.User.sex, r.User.province, r.User.see_pref,
                   r.quizzes, r.attempts, r.passes, r.received, r.refs, r.reports, r.User.is_banned,
                   r.User.deleted_at, r.User.created_at, r.User.last_seen_at, r.User.bio] for r in page.rows],
             )  # fmt: skip

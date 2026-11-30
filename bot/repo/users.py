@@ -56,6 +56,5 @@ async def delete_account(session: AsyncSession, user: User) -> None:
     user.onboarded_at = None
     user.deleted_at = now
     user.data_since = now
-    user.points = 0
     user.see_pref = SeePref.BOTH
     user.see_provinces = None

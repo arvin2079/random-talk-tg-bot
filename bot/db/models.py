@@ -20,6 +20,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 BigId = BigInteger().with_variant(Integer(), "sqlite")
 
 
+NAME_MAX_LEN = 32
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -49,7 +52,8 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)  # Telegram user id
     username: Mapped[str | None] = mapped_column(String(64))
-    first_name: Mapped[str | None] = mapped_column(String(128))
+    first_name: Mapped[str | None] = mapped_column(String(128))  # from Telegram, kept in sync
+    display_name: Mapped[str | None] = mapped_column(String(NAME_MAX_LEN))  # optional, chosen by the user
     sex: Mapped[str | None] = mapped_column(String(8), index=True)
     see_pref: Mapped[str] = mapped_column(String(8), default=SeePref.BOTH, server_default=SeePref.BOTH)
     bio: Mapped[str | None] = mapped_column(Text)
@@ -57,7 +61,6 @@ class User(Base):
     # Quiz-recommendation filter by the owner's province; empty/None = all provinces.
     see_provinces: Mapped[list[str] | None] = mapped_column(JSON)
     onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    points: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     referred_by: Mapped[int | None] = mapped_column(BigInteger, index=True)
     referral_credited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     referral_bonus: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

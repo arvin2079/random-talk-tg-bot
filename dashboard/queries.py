@@ -23,7 +23,7 @@ def _since(p: ListParams) -> datetime | None:
 
 # ------------------------------------------------------------------------------------- users
 USER_SORTS = (
-    "id", "created", "seen", "points", "quizzes", "attempts", "passes", "received", "refs", "reports",
+    "id", "created", "seen", "quizzes", "attempts", "passes", "received", "refs", "reports",
 )  # fmt: skip
 USER_FILTERS: dict[str, Any] = {
     "sex": ("male", "female", "none"),
@@ -67,7 +67,12 @@ async def list_users(session: AsyncSession, p: ListParams) -> Page:
     stats = _user_stats_columns()
     stmt = select(User, *[c.label(k) for k, c in stats.items()])
     if p.q:
-        conds = [like(User.username, p.q.lstrip("@")), like(User.first_name, p.q), like(User.bio, p.q)]
+        conds = [
+            like(User.username, p.q.lstrip("@")),
+            like(User.first_name, p.q),
+            like(User.display_name, p.q),
+            like(User.bio, p.q),
+        ]
         if p.q.isdigit():
             conds.insert(0, User.id == int(p.q))
         stmt = stmt.where(or_(*conds))
@@ -99,7 +104,6 @@ async def list_users(session: AsyncSession, p: ListParams) -> Page:
         "id": User.id,
         "created": User.created_at,
         "seen": User.last_seen_at,
-        "points": User.points,
         **stats,
     }
     rows, total = await paginate(session, apply_sort(stmt, sorts, p), p)
@@ -124,6 +128,7 @@ async def list_quizzes(session: AsyncSession, p: ListParams) -> Page:
             like(Quiz.share_code, q.removeprefix("q_")),
             like(User.username, q.lstrip("@")),
             like(User.first_name, q),
+            like(User.display_name, q),
             exists().where(
                 Question.quiz_id == Quiz.id, or_(like(Question.text, q), like(Question.answer, q))
             ),
@@ -177,7 +182,9 @@ async def list_attempts(session: AsyncSession, p: ListParams) -> Page:
             like(answerer.username, q),
             like(owner.username, q),
             like(answerer.first_name, q),
+            like(answerer.display_name, q),
             like(owner.first_name, q),
+            like(owner.display_name, q),
         ]
         if q.isdigit():
             n = int(q)

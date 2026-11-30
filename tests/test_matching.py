@@ -220,7 +220,7 @@ async def test_revoke_attempt(session: AsyncSession) -> None:
     from bot.repo.attempts import unlocked_by, unlocked_me
     from bot.services.moderation import revoke_attempt
 
-    me, owner = mk_user(1, "male", points=10), mk_user(2, "female", points=5)
+    me, owner = mk_user(1, "male"), mk_user(2, "female")
     session.add_all([me, owner])
     await session.flush()
     q = await mk_quiz(session, 2)
@@ -243,7 +243,7 @@ async def test_revoke_attempt(session: AsyncSession) -> None:
     assert refreshed is not None and refreshed.passes_count == 0
     u1 = await session.get(User, 1, populate_existing=True)
     u2 = await session.get(User, 2, populate_existing=True)
-    assert u1 is not None and u1.points == 0 and u2 is not None and u2.points == 0
+    assert u1 is not None and u2 is not None
     # Still one attempt per quiz: the revoked quiz is not answerable again,
     # but the owner's other quizzes become available again.
     assert await get_eligible_quiz(session, u1, qid, max_attempts=2) is None

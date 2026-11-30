@@ -27,7 +27,7 @@ from bot.keyboards.quiz import (
 from bot.provinces import name as province_name
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
-from bot.services.gamification import POINTS_ATTEMPTED, POINTS_PASS, POINTS_PASSED, difficulty
+from bot.services.gamification import difficulty
 from bot.services.judge import Judge, JudgeItem, JudgeUnavailable
 from bot.services.limits import Limits
 from bot.services.matching import (
@@ -619,15 +619,6 @@ async def finish_attempt(
             .where(Quiz.id == quiz.id)
             .values(attempts_count=Quiz.attempts_count + 1, passes_count=Quiz.passes_count + int(passed))
         )
-        await session.execute(
-            update(User)
-            .where(User.id == owner.id)
-            .values(points=User.points + POINTS_ATTEMPTED + (POINTS_PASSED if passed else 0))
-        )
-        if passed:
-            await session.execute(
-                update(User).where(User.id == user.id).values(points=User.points + POINTS_PASS)
-            )
         await session.commit()
         await limits.consume("attempt", user.id)
         await state.clear()
@@ -644,7 +635,7 @@ async def finish_attempt(
                 await status.edit_text(text + S.RESULT_FAIL_NONE, reply_markup=play_next_kb())
             return
 
-        await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, k=k, p=fa(POINTS_PASS)))
+        await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, k=k))
         await message.answer(contact_card(owner), reply_markup=peer_kb(owner.id))
         await message.answer("👇", reply_markup=play_next_kb())
         try:

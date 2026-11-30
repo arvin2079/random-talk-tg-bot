@@ -6,7 +6,6 @@
   <span class="muted">آیدی <span class="mono" dir="ltr">{{ u.id }}</span></span></header>
 
 <div class="kpis">
-  <div class="kpi"><span>امتیاز</span><b>{{ u.points|fa }}</b></div>
   <a class="kpi" href="/quizzes?owner={{ u.id }}"><span>کوییزها</span><b>{{ stats.quizzes|fa }}</b></a>
   <a class="kpi" href="/attempts?user={{ u.id }}"><span>تلاش‌های او</span><b>{{ stats.attempts|fa }}</b></a>
   <a class="kpi accent" href="/attempts?user={{ u.id }}&result=passed"><span>آشنایی‌ها</span><b>{{ stats.passes|fa }}</b></a>
@@ -21,7 +20,8 @@
     <div class="card-head"><h2>پروفایل</h2></div>
     <dl class="kv">
       <dt>یوزرنیم</dt><dd dir="ltr">{{ '@' ~ u.username if u.username else '—' }}</dd>
-      <dt>نام</dt><dd>{{ u.first_name or '—' }}</dd>
+      <dt>نام انتخابی</dt><dd>{{ u.display_name or '—' }}</dd>
+      <dt>نام تلگرام</dt><dd>{{ u.first_name or '—' }}</dd>
       <dt>جنسیت</dt><dd>{{ SEX.get(u.sex or '', '—') }}</dd>
       <dt>استان</dt><dd>{{ PROVINCES.get(u.province or '', '—') }}</dd>
       <dt>فیلتر کوییز</dt><dd>{{ PREF.get(u.see_pref, '—') }}</dd>
@@ -72,7 +72,7 @@
 <section class="card">
   <div class="card-head"><h2>تلاش‌ها (حل کرده یا روی کوییزهایش)</h2><a href="/attempts?user={{ u.id }}">همه در جدول ←</a></div>
   <table class="table">
-    <thead><tr><th>زمان</th><th>پاسخ‌دهنده</th><th></th><th>سازنده</th><th>کوییز</th><th>امتیاز</th><th>نتیجه</th><th></th></tr></thead>
+    <thead><tr><th>زمان</th><th>پاسخ‌دهنده</th><th></th><th>سازنده</th><th>کوییز</th><th>نمره</th><th>نتیجه</th><th></th></tr></thead>
     {% for r in attempts.rows %}{% set a = r.Attempt %}
     <tr class="{{ 'dim' if a.revoked_at }}">
       <td class="nowrap">{{ a.created_at|jdt }}</td><td>{{ user_chip(r[1], True) }}</td><td class="arrow-cell">←</td><td>{{ user_chip(r[2], True) }}</td>

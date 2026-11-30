@@ -1,6 +1,4 @@
-from datetime import UTC, datetime, timedelta
-
-from sqlalchemy import and_, desc, exists, func, or_, select
+from sqlalchemy import and_, desc, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import Attempt, User
@@ -55,39 +53,6 @@ async def are_connected(session: AsyncSession, a: int, b: int) -> bool:
         )
     )
     return bool((await session.execute(stmt)).scalar())
-
-
-async def weekly_top_unlockers(session: AsyncSession, limit: int = 10) -> list[tuple[int, int]]:
-    since = datetime.now(UTC) - timedelta(days=7)
-    stmt = (
-        select(Attempt.user_id, func.count().label("n"))
-        .join(User, User.id == Attempt.user_id)
-        .where(
-            Attempt.passed.is_(True),
-            Attempt.revoked_at.is_(None),
-            Attempt.created_at > since,
-            User.deleted_at.is_(None),
-        )
-        .group_by(Attempt.user_id)
-        .order_by(desc("n"))
-        .limit(limit)
-    )
-    return [(r[0], int(r[1])) for r in (await session.execute(stmt)).all()]
-
-
-async def top_points(session: AsyncSession, limit: int = 10) -> list[tuple[int, int]]:
-    stmt = (
-        select(User.id, User.points)
-        .where(User.deleted_at.is_(None), User.is_banned.is_(False), User.points > 0)
-        .order_by(desc(User.points))
-        .limit(limit)
-    )
-    return [(r[0], int(r[1])) for r in (await session.execute(stmt)).all()]
-
-
-async def user_rank(session: AsyncSession, points: int) -> int:
-    stmt = select(func.count()).select_from(User).where(User.points > points, User.deleted_at.is_(None))
-    return int((await session.execute(stmt)).scalar_one()) + 1
 
 
 async def for_quiz(session: AsyncSession, quiz_id: int) -> list[tuple[Attempt, User]]:

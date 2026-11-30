@@ -4,6 +4,7 @@ from aiogram.fsm.state import State, StatesGroup
 class Onboarding(StatesGroup):
     sex = State()
     province = State()
+    name = State()
     bio = State()
 
 
@@ -25,3 +26,4 @@ class Play(StatesGroup):
 
 class ProfileEdit(StatesGroup):
     bio = State()
+    name = State()

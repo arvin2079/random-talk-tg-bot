@@ -10,8 +10,14 @@ from bot.provinces import PROVINCES
 
 
 def profile_incomplete(user: User | None) -> bool:
-    """Optional signup info added after some users had already signed up (only province for now)."""
-    return user is not None and user.province is None
+    """Optional signup info (province, name) that is still missing; never required."""
+    return user is not None and (user.province is None or user.display_name is None)
+
+
+def skip_kb(cb: OnboardCb | ProfileCb) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_SKIP_STEP, callback_data=cb)
+    return b.as_markup()
 
 
 def main_menu(user: User | None = None) -> ReplyKeyboardMarkup:
@@ -28,8 +34,7 @@ def main_menu(user: User | None = None) -> ReplyKeyboardMarkup:
     b.button(text=S.BTN_INVITE)
     b.button(text=S.BTN_BOOKMARKS)
     b.button(text=S.BTN_HISTORY)
-    b.button(text=S.BTN_TOP)
-    b.adjust(*((1,) if incomplete else ()), 1, 2, 2, 2, 2)
+    b.adjust(*((1,) if incomplete else ()), 1, 2, 2, 2, 1)
     return b.as_markup(resize_keyboard=True, is_persistent=True)
 
 
@@ -77,11 +82,12 @@ def report_reasons_kb(user_id: int) -> InlineKeyboardMarkup:
 def profile_kb() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_EDIT_BIO, callback_data=ProfileCb(action="bio"))
+    b.button(text=S.BTN_EDIT_NAME, callback_data=ProfileCb(action="name"))
     b.button(text=S.BTN_EDIT_PROVINCE, callback_data=ProfileCb(action="prov"))
     b.button(text=S.BTN_EDIT_PREF, callback_data=ProfileCb(action="pref"))
     b.button(text=S.BTN_EDIT_SEE_PROVINCES, callback_data=ProfileCb(action="seeprov"))
     b.button(text=S.BTN_DELETE_ACCOUNT, callback_data=ProfileCb(action="delete"))
-    b.adjust(2, 2, 1)
+    b.adjust(2, 2, 2)
     return b.as_markup()
 
 

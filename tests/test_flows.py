@@ -233,7 +233,9 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
     assert "استان" in texts(calls)  # step 2: optional province (no sex-preference step any more)
     assert any(cb == OnboardCb(action="prov", value="skip").pack() for _, cb, _ in buttons(calls))
     calls = await sim.press(NEWBIE, OnboardCb(action="prov", value="thr").pack())
-    assert "bio" in texts(calls)  # step 3: bio
+    assert "اسمی" in texts(calls)  # step 3: optional name
+    assert any(cb == OnboardCb(action="name", value="skip").pack() for _, cb, _ in buttons(calls))
+    assert "bio" in texts(await sim.send(NEWBIE, "  علی\nرضا  "))  # step 4: bio
 
     calls = await sim.send(NEWBIE, "برنامه‌نویسم و عاشق سفر")
     out = texts(calls)
@@ -246,6 +248,7 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
         u = await s.get(User, NEWBIE)
         assert u is not None and u.see_pref == SeePref.BOTH and u.is_onboarded
         assert u.province == "thr" and not u.see_provinces  # default: all provinces
+        assert u.display_name == "علی رضا"  # one line, trimmed
         assert u.referred_by == OWNER  # joining through a quiz link credits its owner
 
 
@@ -322,6 +325,7 @@ async def test_link_pasted_during_signup_opens_after_signup(sim: Sim) -> None:
     await sim.send(NEWBIE, "/start")
     await sim.press(NEWBIE, OnboardCb(action="sex", value="female").pack())
     await sim.press(NEWBIE, OnboardCb(action="prov", value="skip").pack())  # province is optional
+    await sim.press(NEWBIE, OnboardCb(action="name", value="skip").pack())  # so is the name
     out = texts(await sim.send(NEWBIE, f"https://t.me/{BOT_USERNAME}?start=q_{code}"))
     assert S.ONBOARD_FIRST in out  # can't play before finishing signup…
     out = texts(await sim.send(NEWBIE, "طراح گرافیک و عاشق گربه‌ها"))
@@ -382,7 +386,8 @@ async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> N
     # Signing up again starts fresh: no old quizzes, no old connections.
     out = texts(await sim.send(OWNER, "/start"))
     assert "جنسیتت" not in out and "استان" in out  # sex stays locked → province (optional) → bio
-    assert "bio" in texts(await sim.press(OWNER, OnboardCb(action="prov", value="skip").pack()))
+    assert "اسمی" in texts(await sim.press(OWNER, OnboardCb(action="prov", value="skip").pack()))
+    assert "bio" in texts(await sim.press(OWNER, OnboardCb(action="name", value="skip").pack()))
     await sim.send(OWNER, "دوباره برگشتم و آماده‌ام")
     assert S.MINE_EMPTY in texts(await sim.send(OWNER, S.BTN_MINE))
     assert S.UNLOCKS_EMPTY in texts(await sim.send(OWNER, S.BTN_UNLOCKS))
@@ -473,10 +478,31 @@ async def test_existing_user_gets_optional_complete_profile_button(sim: Sim) -> 
     out = await sim.send(PLAYER, S.BTN_COMPLETE_PROFILE)
     assert "تکمیل پروفایل" in texts(out) and any(t == "اصفهان" for t, _, _ in buttons(out))
     out = await sim.press(PLAYER, ProfileCb(action="cprov", value="isf").pack())
+    assert "اسمی" in texts(out) and S.COMPLETE_PROFILE_DONE not in texts(out)  # next: optional name
+    out = await sim.send(PLAYER, "https://spam.example")
+    assert S.COMPLETE_PROFILE_DONE not in texts(out)  # links are rejected
+    out = await sim.send(PLAYER, "آرش")
     assert S.COMPLETE_PROFILE_DONE in texts(out)
     menu = reply_buttons(out)
     assert S.BTN_PLAY in menu and S.BTN_COMPLETE_PROFILE not in menu
     async with sim.sm() as s:
         u = await s.get(User, PLAYER)
-        assert u is not None and u.province == "isf"
+        assert u is not None and u.province == "isf" and u.display_name == "آرش"
     assert S.BTN_COMPLETE_PROFILE not in reply_buttons(await sim.send(PLAYER, "/start"))
+    # No points/levels/leaderboard anywhere; the name shows in the profile.
+    assert "🏆 برترین‌ها" not in reply_buttons(await sim.send(PLAYER, "/start"))
+    profile = texts(await sim.send(PLAYER, S.BTN_PROFILE))
+    assert "آرش" in profile and "امتیاز" not in profile and "سطح" not in profile
+
+
+async def test_pass_shows_chosen_name_without_level(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    async with sim.sm() as s, s.begin():
+        owner = await s.get(User, OWNER)
+        assert owner is not None
+        owner.display_name = "سارا"
+    await sim.send(PLAYER, f"/start q_{code}")
+    calls = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
+    out = texts(calls)
+    assert "سارا" in out and "سطح" not in out and "امتیاز" not in out

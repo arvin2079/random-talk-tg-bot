@@ -20,7 +20,6 @@ from bot.keyboards.quiz import share_kb
 from bot.repo import attempts as attempt_repo
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import count_referrals
-from bot.services.gamification import POINTS_REFERRAL, level_for, points_for_level
 from bot.services.limits import Limits
 from bot.views import contact, fa, short
 
@@ -35,7 +34,6 @@ MENU_BUTTONS = {
     S.BTN_INVITE,
     S.BTN_BOOKMARKS,
     S.BTN_HISTORY,
-    S.BTN_TOP,
     S.BTN_COMPLETE_PROFILE,
 }
 
@@ -146,10 +144,18 @@ async def menu_complete_profile(message: Message, state: FSMContext, user: User)
     if not profile_incomplete(user):
         await message.answer(S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user))
         return
-    await message.answer(
-        S.COMPLETE_PROFILE_ASK,
-        reply_markup=province_kb(lambda code: ProfileCb(action="cprov", value=code)),
-    )
+    if user.province is None:
+        await message.answer(
+            S.COMPLETE_PROFILE_ASK,
+            reply_markup=province_kb(
+                lambda code: ProfileCb(action="cprov", value=code),
+                extra=[(S.BTN_SKIP_STEP, ProfileCb(action="cprov", value="skip"))],
+            ),
+        )
+        return
+    from bot.handlers.profile import ask_name  # local import: profile imports from this module
+
+    await ask_name(message, state, complete=True)
 
 
 @router.message(F.text == S.BTN_PROFILE)
@@ -175,7 +181,6 @@ def provinces_label(codes: object) -> str:
 async def profile_text(user: User, session: AsyncSession, rs: RuntimeSettings, limits: Limits) -> str:
     from html import escape
 
-    level = level_for(user.points)
     limit = await daily_limit(user, rs)
     used = await limits.used("attempt", user.id)
     return S.PROFILE.format(
@@ -183,10 +188,7 @@ async def profile_text(user: User, session: AsyncSession, rs: RuntimeSettings, l
         province=provinces.name(user.province) or S.NO_PROVINCE,
         pref=S.PREF_LABEL.get(user.see_pref, ""),
         see_provinces=provinces_label(user.see_provinces),
-        points=fa(user.points),
-        level=fa(level),
-        to_next=fa(points_for_level(level + 1) - user.points),
-        rank=fa(await attempt_repo.user_rank(session, user.points)),
+        name=escape(user.display_name) if user.display_name else S.NO_NAME,
         left=fa(max(limit - used, 0)),
         limit=fa(limit),
         refs=fa(await count_referrals(session, user.id)),
@@ -204,7 +206,6 @@ async def menu_invite(
     await message.answer(
         S.INVITE.format(
             cap=fa(await rs.get_int("referral_bonus_cap")),
-            points=fa(POINTS_REFERRAL),
             refs=fa(await count_referrals(session, user.id)),
         )
     )
@@ -230,30 +231,6 @@ async def menu_history(
 ) -> None:
     await _leave_flow(state)
     await show_history(message, user, session, rs)
-
-
-@router.message(F.text == S.BTN_TOP)
-async def menu_top(message: Message, state: FSMContext, session: AsyncSession) -> None:
-    await _leave_flow(state)
-
-    async def render(rows: list[tuple[int, int]]) -> str:
-        if not rows:
-            return S.TOP_EMPTY
-        out = []
-        for i, (uid, value) in enumerate(rows):
-            u = await session.get(User, uid)
-            medal = S.MEDALS[i] if i < len(S.MEDALS) else f"{fa(i + 1)}."
-            # Leaderboard stays anonymous: no names/usernames.
-            out.append(
-                S.TOP_LINE.format(
-                    medal=medal, sex=S.SEX_ICON.get((u.sex if u else "") or "", ""), value=fa(value)
-                )
-            )
-        return "\n".join(out)
-
-    week = await render(await attempt_repo.weekly_top_unlockers(session))
-    points = await render(await attempt_repo.top_points(session))
-    await message.answer(S.TOP.format(week=week, points=points))
 
 
 fallback_router = Router(name="fallback")  # must be included LAST

@@ -53,3 +53,9 @@ def validate_text(
     if forbid_links and has_link(text):
         return text, TextError.HAS_LINK
     return text, None
+
+
+def validate_name(raw: str | None, *, max_len: int) -> tuple[str, TextError | None]:
+    """An optional display name: one line, no links or @mentions."""
+    text, err = validate_text((raw or "").replace("\n", " "), min_len=1, max_len=max_len, forbid_links=True)
+    return " ".join(text.split()), err

@@ -5,7 +5,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKey
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import SeePref, User
+from bot.db.models import NAME_MAX_LEN, SeePref, User
 from bot.handlers.menu import profile_text, provinces_label
 from bot.keyboards.callbacks import ProfileCb
 from bot.keyboards.main import (
@@ -15,12 +15,13 @@ from bot.keyboards.main import (
     profile_incomplete,
     profile_kb,
     province_kb,
+    skip_kb,
 )
 from bot.provinces import PROVINCES, clean_selection
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import delete_account
 from bot.services.limits import Limits
-from bot.services.text import validate_text
+from bot.services.text import validate_name, validate_text
 from bot.states import ProfileEdit
 from bot.views import fa, text_error
 
@@ -49,6 +50,51 @@ async def on_bio(message: Message, state: FSMContext, user: User, rs: RuntimeSet
     user.bio = bio
     await state.clear()
     await message.answer(S.BIO_UPDATED)
+
+
+# ---------------------------------------------------------------- optional display name
+async def ask_name(target: Message, state: FSMContext, *, complete: bool) -> None:
+    """`complete` = asked from the «complete profile» button (offers a skip, ends with the new menu)."""
+    await state.set_state(ProfileEdit.name)
+    await state.update_data(complete=complete)
+    if complete:
+        await target.answer(
+            S.COMPLETE_PROFILE_NAME.format(max=fa(NAME_MAX_LEN)),
+            reply_markup=skip_kb(ProfileCb(action="nameskip")),
+        )
+    else:
+        await target.answer(S.ASK_NAME_EDIT.format(max=fa(NAME_MAX_LEN)))
+
+
+@router.callback_query(ProfileCb.filter(F.action == "name"))
+async def cb_name(cb: CallbackQuery, state: FSMContext) -> None:
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await ask_name(cb.message, state, complete=False)
+
+
+@router.message(ProfileEdit.name)
+async def on_name(message: Message, state: FSMContext, user: User) -> None:
+    name, err = validate_name(message.text, max_len=NAME_MAX_LEN)
+    if err:
+        await message.answer(text_error(err, max_len=NAME_MAX_LEN))
+        return
+    was_incomplete = profile_incomplete(user)
+    user.display_name = name
+    await state.clear()
+    if was_incomplete and not profile_incomplete(user):
+        await message.answer(S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user))  # drops the button
+    else:
+        await message.answer(S.NAME_UPDATED)
+
+
+@router.callback_query(ProfileCb.filter(F.action == "nameskip"))
+async def cb_name_skip(cb: CallbackQuery, state: FSMContext) -> None:
+    if await state.get_state() == ProfileEdit.name.state:
+        await state.clear()
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await cb.message.edit_reply_markup(reply_markup=None)
 
 
 @router.callback_query(ProfileCb.filter(F.action == "pref"))
@@ -142,18 +188,26 @@ async def cb_set_province(
 
 @router.callback_query(ProfileCb.filter(F.action == "cprov"))
 async def cb_complete_province(
-    cb: CallbackQuery, callback_data: ProfileCb, user: User, session: AsyncSession
+    cb: CallbackQuery, callback_data: ProfileCb, user: User, session: AsyncSession, state: FSMContext
 ) -> None:
-    """Province picked from the «complete profile» menu button."""
-    if callback_data.value not in PROVINCES:
+    """Province picked (or skipped) from the «complete profile» menu button; then the name, if missing."""
+    if callback_data.value == "skip":
+        await cb.answer()
+        if isinstance(cb.message, Message):
+            await cb.message.delete()
+    elif callback_data.value in PROVINCES:
+        user.province = callback_data.value
+        await session.flush()
+        await cb.answer(S.PROVINCE_UPDATED)
+        if isinstance(cb.message, Message):
+            await cb.message.edit_text(f"{S.PROVINCE_UPDATED}\n📍 {PROVINCES[user.province]}")
+    else:
         await cb.answer()
         return
-    user.province = callback_data.value
-    await session.flush()
-    await cb.answer(S.PROVINCE_UPDATED)
     if isinstance(cb.message, Message):
-        await cb.message.edit_text(f"{S.PROVINCE_UPDATED}\n📍 {PROVINCES[user.province]}")
-        if not profile_incomplete(user):
+        if user.display_name is None:
+            await ask_name(cb.message, state, complete=True)
+        elif not profile_incomplete(user):
             await cb.message.answer(
                 S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user)
             )  # new menu, no button
