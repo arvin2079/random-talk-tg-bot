@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
 from bot.db.models import User
-from bot.handlers.play import daily_limit, deal, show_bookmarks
+from bot.handlers.play import daily_limit, deal, show_bookmarks, show_history
 from bot.handlers.quiz_create import begin_create
 from bot.handlers.quiz_mine import show_list
 from bot.keyboards.main import main_menu, profile_kb
@@ -30,6 +30,7 @@ MENU_BUTTONS = {
     S.BTN_PROFILE,
     S.BTN_INVITE,
     S.BTN_BOOKMARKS,
+    S.BTN_HISTORY,
     S.BTN_TOP,
 }
 
@@ -141,9 +142,19 @@ async def menu_invite(
 
 
 @router.message(F.text == S.BTN_BOOKMARKS)
-async def menu_bookmarks(message: Message, state: FSMContext, user: User, session: AsyncSession) -> None:
+async def menu_bookmarks(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
     await _leave_flow(state)
-    await show_bookmarks(message, user, session)
+    await show_bookmarks(message, user, session, rs)
+
+
+@router.message(F.text == S.BTN_HISTORY)
+async def menu_history(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
+    await _leave_flow(state)
+    await show_history(message, user, session, rs)
 
 
 @router.message(F.text == S.BTN_TOP)

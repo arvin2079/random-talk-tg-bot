@@ -15,8 +15,9 @@ def main_menu() -> ReplyKeyboardMarkup:
     b.button(text=S.BTN_PROFILE)
     b.button(text=S.BTN_INVITE)
     b.button(text=S.BTN_BOOKMARKS)
+    b.button(text=S.BTN_HISTORY)
     b.button(text=S.BTN_TOP)
-    b.adjust(2, 2, 2, 2)
+    b.adjust(1, 2, 2, 2, 2)
     return b.as_markup(resize_keyboard=True, is_persistent=True)
 
 

@@ -26,6 +26,7 @@ SPECS: list[Spec] = [
     Spec("daily_attempts", "سهمیه روزانه حل سؤال", 5, 1, 200),
     Spec("referral_bonus_cap", "حداکثر سهمیه اضافه از دعوت", 10, 0, 200),
     Spec("max_bookmarks", "حداکثر سؤال ذخیره‌شده هر کاربر", 20, 1, 200),
+    Spec("max_attempts_per_quiz", "حداکثر تلاش هر کاربر برای هر سؤال", 2, 1, 20),
     Spec("daily_skips", "تعداد «رد کردن» روزانه", 30, 0, 1000),
     Spec("skip_cooldown_days", "سؤال ردشده تا چند روز نمایش داده نشود", 7, 0, 365),
     Spec("max_questions", "حداکثر تعداد پرسش در هر سؤال", 10, 1, 30),

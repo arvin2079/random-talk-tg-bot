@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
@@ -10,6 +11,7 @@ from bot.db.models import SeePref, Sex, User
 from bot.keyboards.callbacks import OnboardCb
 from bot.keyboards.main import consent_kb, main_menu, pref_kb, sex_kb
 from bot.repo.settings import RuntimeSettings
+from bot.services.limits import Limits
 from bot.services.referral import credit_referral
 from bot.services.text import validate_text
 from bot.states import Onboarding
@@ -74,7 +76,14 @@ async def on_bio(message: Message, state: FSMContext, user: User, rs: RuntimeSet
 
 @router.callback_query(Onboarding.consent, OnboardCb.filter(F.action == "consent"))
 async def on_consent(
-    cb: CallbackQuery, state: FSMContext, user: User, session: AsyncSession, bot: Bot, rs: RuntimeSettings
+    cb: CallbackQuery,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    bot: Bot,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
 ) -> None:
     if user.sex not in Sex.ALL or not user.bio:
         await cb.answer()
@@ -91,6 +100,11 @@ async def on_consent(
     await bot.send_message(user.id, S.ONBOARD_DONE, reply_markup=main_menu())
     if not cb.from_user.username:
         await bot.send_message(user.id, S.NO_USERNAME_WARN)
+    if isinstance(cb.message, Message):
+        from bot.handlers.play import open_shared_quiz  # local import avoids a cycle
+
+        await session.flush()
+        await open_shared_quiz(cb.message, user, session, rs, limits, redis)
 
 
 @router.callback_query(OnboardCb.filter())

@@ -6,7 +6,7 @@ from bot.db.models import Attempt, Block, Bookmark, Quiz, QuizStatus, Skip, User
 from bot.repo import quizzes as quiz_repo
 from bot.repo.attempts import are_connected
 from bot.repo.users import delete_account
-from bot.services.matching import bookmarked_quizzes, get_eligible_quiz, pick_random_quiz
+from bot.services.matching import bookmarked_quizzes, get_eligible_quiz, history, pick_random_quiz
 
 NOW = datetime.now(UTC)
 
@@ -86,14 +86,16 @@ async def test_attempts_skips_blocks(session: AsyncSession) -> None:
     await session.flush()
 
     assert await eligible_ids(session, me) == set()
-    # Failed attempt is never dealt again (one attempt per quiz, ever); skip expires at 0 days.
+    # A tried quiz never comes back in the random feed; skip expires at 0 days.
     assert await eligible_ids(session, me, skip_days=0) == {qc.id}
-    assert await get_eligible_quiz(session, me, qb.id) is None
+    # …but with attempts left (max 2) it can be retried from history; with max 1 it can't.
+    assert await get_eligible_quiz(session, me, qb.id, max_attempts=2) is not None
+    assert await get_eligible_quiz(session, me, qb.id, max_attempts=1) is None
 
     # Start re-check by id (forged callback): passed owner's other quiz, blocked owner → refused.
-    assert await get_eligible_quiz(session, me, qa2.id) is None
-    assert await get_eligible_quiz(session, me, qd.id) is None
-    assert await get_eligible_quiz(session, me, 999) is None
+    assert await get_eligible_quiz(session, me, qa2.id, max_attempts=2) is None
+    assert await get_eligible_quiz(session, me, qd.id, max_attempts=2) is None
+    assert await get_eligible_quiz(session, me, 999, max_attempts=2) is None
 
 
 async def test_ownership_check(session: AsyncSession) -> None:
@@ -141,23 +143,28 @@ async def test_bookmarks(session: AsyncSession) -> None:
 
     # Saved quiz leaves the random feed but stays answerable from the bookmark list.
     assert await eligible_ids(session, me) == {qb.id}
-    assert [q.id for q, _ in await bookmarked_quizzes(session, me)] == [qa.id]
-    assert await get_eligible_quiz(session, me, qa.id) is not None
+    assert [q.id for q, _ in await bookmarked_quizzes(session, me, max_attempts=2)] == [qa.id]
+    assert await get_eligible_quiz(session, me, qa.id, max_attempts=2) is not None
 
     # Owner pauses it → disappears from the bookmark list.
     qa.status = QuizStatus.PAUSED
     await session.flush()
-    assert await bookmarked_quizzes(session, me) == []
+    assert await bookmarked_quizzes(session, me, max_attempts=2) == []
 
-    # Once answered, a saved quiz can't be answered again.
+    # One failed attempt of 2: still answerable from the saved list; after the 2nd it's used up.
     qa.status = QuizStatus.ACTIVE
     session.add(Attempt(quiz_id=qa.id, user_id=1, owner_id=2, correct_count=0, total=2, passed=False))
     await session.flush()
-    assert await bookmarked_quizzes(session, me) == []
-    assert await get_eligible_quiz(session, me, qa.id) is None
+    assert [q.id for q, _ in await bookmarked_quizzes(session, me, max_attempts=2)] == [qa.id]
+    session.add(
+        Attempt(quiz_id=qa.id, user_id=1, owner_id=2, correct_count=0, total=2, passed=False, attempt_no=2)
+    )
+    await session.flush()
+    assert await bookmarked_quizzes(session, me, max_attempts=2) == []
+    assert await get_eligible_quiz(session, me, qa.id, max_attempts=2) is None
 
 
-async def test_one_attempt_unique_constraint(session: AsyncSession) -> None:
+async def test_attempt_number_unique_constraint(session: AsyncSession) -> None:
     import pytest
     from sqlalchemy.exc import IntegrityError
 
@@ -166,7 +173,15 @@ async def test_one_attempt_unique_constraint(session: AsyncSession) -> None:
     q = await mk_quiz(session, 2)
     session.add(Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=0, total=2, passed=False))
     await session.flush()
-    session.add(Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=2, total=2, passed=True))
+    # A second attempt with its own number is fine…
+    session.add(
+        Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=1, total=2, passed=False, attempt_no=2)
+    )
+    await session.flush()
+    # …but the same attempt number twice (double-submit) is rejected by the DB.
+    session.add(
+        Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=2, total=2, passed=True, attempt_no=2)
+    )
     with pytest.raises(IntegrityError):
         await session.flush()
 
@@ -201,5 +216,44 @@ async def test_revoke_attempt(session: AsyncSession) -> None:
     assert u1 is not None and u1.points == 0 and u2 is not None and u2.points == 0
     # Still one attempt per quiz: the revoked quiz is not answerable again,
     # but the owner's other quizzes become available again.
-    assert await get_eligible_quiz(session, u1, qid) is None
-    assert await get_eligible_quiz(session, u1, q2id) is not None
+    assert await get_eligible_quiz(session, u1, qid, max_attempts=2) is None
+    assert await get_eligible_quiz(session, u1, q2id, max_attempts=2) is not None
+
+
+async def test_history_and_retry(session: AsyncSession) -> None:
+    me = mk_user(1, "male", "female")
+    session.add_all([me, mk_user(2, "female"), mk_user(3, "female"), mk_user(4, "male")])
+    await session.flush()
+    q_fail = await mk_quiz(session, 2)
+    q_pass = await mk_quiz(session, 3)
+    q_male = await mk_quiz(session, 4)  # not in my sex filter, but reachable via share link
+    session.add_all(
+        [
+            Attempt(quiz_id=q_fail.id, user_id=1, owner_id=2, correct_count=0, total=2, passed=False),
+            Attempt(quiz_id=q_pass.id, user_id=1, owner_id=3, correct_count=2, total=2, passed=True),
+        ]
+    )
+    await session.flush()
+
+    rows = {r.quiz.id: r for r in await history(session, me, max_attempts=2)}
+    assert rows[q_fail.id].tries == 1 and rows[q_fail.id].can_retry and not rows[q_fail.id].passed
+    assert rows[q_pass.id].passed and not rows[q_pass.id].can_retry
+    rows1 = {r.quiz.id: r for r in await history(session, me, max_attempts=1)}
+    assert not rows1[q_fail.id].can_retry
+
+    # Share links ignore the sex filter but keep every other rule.
+    assert await get_eligible_quiz(session, me, q_male.id, max_attempts=2) is not None
+    assert q_male.id not in await eligible_ids(session, me)
+
+
+async def test_share_codes(session: AsyncSession) -> None:
+    session.add(mk_user(2, "female"))
+    await session.flush()
+    q1, q2 = await mk_quiz(session, 2), await mk_quiz(session, 2)
+    assert q1.share_code and q2.share_code and q1.share_code != q2.share_code
+    assert len(q1.share_code) <= 16 and q1.share_code.replace("_", "").replace("-", "").isalnum()
+    found = await quiz_repo.get_by_share_code(session, q1.share_code)
+    assert found is not None and found.id == q1.id
+    assert await quiz_repo.get_by_share_code(session, "nope") is None
+    await quiz_repo.soft_delete(session, q1)
+    assert await quiz_repo.get_by_share_code(session, q1.share_code) is None

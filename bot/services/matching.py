@@ -1,28 +1,44 @@
-"""Which quizzes a user may be dealt, and picking one at random.
+"""Which quizzes a user may be dealt or open, and picking one at random.
 
-Rule: each user can answer a given quiz only ONCE, ever (also enforced by a DB unique constraint).
+Attempt rules:
+- A user may answer the same quiz up to `max_attempts` times (admin setting, default 2).
+- Passing a quiz ends it (and the owner's other quizzes stop being dealt: already unlocked).
+- An admin-revoked attempt ends the user's chances on that quiz.
+- The random feed only deals quizzes the user has never tried; retries happen from the
+  history list, saved list or a share link.
 """
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, desc, exists, func, or_, select
+from sqlalchemy import and_, case, desc, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import Attempt, Block, Bookmark, Quiz, QuizStatus, SeePref, Skip, User
+
+
+def _attempts_on_quiz(uid: int) -> Any:
+    return (
+        select(func.count())
+        .select_from(Attempt)
+        .where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id)
+        .scalar_subquery()
+    )
 
 
 def eligibility_conditions(
     user: User,
     *,
     now: datetime,
-    skip_cooldown_days: int | None,
-    exclude_bookmarked: bool,
+    max_attempts: int,
+    random_feed: bool,
+    skip_cooldown_days: int | None = None,
 ) -> list[Any]:
     """SQL conditions over (Quiz JOIN User as owner).
 
-    skip_cooldown_days=None ignores skips. exclude_bookmarked hides saved quizzes from the random feed
-    (they live in the user's bookmark list instead).
+    random_feed=True: only never-tried quizzes, the user's sex filter, skips and bookmarks applied.
+    random_feed=False (start, retry, history, saved, share link): attempts left, no sex filter.
     """
     uid = user.id
     conds: list[Any] = [
@@ -31,15 +47,15 @@ def eligibility_conditions(
         User.is_banned.is_(False),
         User.deleted_at.is_(None),
         User.onboarded_at.is_not(None),
-        # One attempt per quiz per user, forever.
-        ~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id),
-        # Already unlocked this owner (through any of their quizzes) → don't deal them again.
+        # Already unlocked this owner (through any of their quizzes).
         ~exists().where(
             Attempt.user_id == uid,
             Attempt.owner_id == Quiz.owner_id,
             Attempt.passed.is_(True),
             Attempt.revoked_at.is_(None),
         ),
+        # An admin revoked this user's result on this quiz → no more chances on it.
+        ~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id, Attempt.revoked_at.is_not(None)),
         # Blocked in either direction.
         ~exists().where(
             or_(
@@ -48,13 +64,18 @@ def eligibility_conditions(
             )
         ),
     ]
-    if user.see_pref in (SeePref.MALE, SeePref.FEMALE):
-        conds.append(User.sex == user.see_pref)
-    if skip_cooldown_days is not None and skip_cooldown_days > 0:
-        since = now - timedelta(days=skip_cooldown_days)
-        conds.append(~exists().where(Skip.user_id == uid, Skip.quiz_id == Quiz.id, Skip.skipped_at > since))
-    if exclude_bookmarked:
+    if random_feed:
+        conds.append(~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id))
         conds.append(~exists().where(Bookmark.user_id == uid, Bookmark.quiz_id == Quiz.id))
+        if user.see_pref in (SeePref.MALE, SeePref.FEMALE):
+            conds.append(User.sex == user.see_pref)
+        if skip_cooldown_days:
+            since = now - timedelta(days=skip_cooldown_days)
+            conds.append(
+                ~exists().where(Skip.user_id == uid, Skip.quiz_id == Quiz.id, Skip.skipped_at > since)
+            )
+    else:
+        conds.append(_attempts_on_quiz(uid) < max_attempts)
     return conds
 
 
@@ -62,7 +83,7 @@ async def pick_random_quiz(
     session: AsyncSession, user: User, *, skip_cooldown_days: int
 ) -> tuple[Quiz, User] | None:
     conds = eligibility_conditions(
-        user, now=datetime.now(UTC), skip_cooldown_days=skip_cooldown_days, exclude_bookmarked=True
+        user, now=datetime.now(UTC), max_attempts=1, random_feed=True, skip_cooldown_days=skip_cooldown_days
     )
     stmt = (
         select(Quiz, User).join(User, User.id == Quiz.owner_id).where(*conds).order_by(func.random()).limit(1)
@@ -71,21 +92,30 @@ async def pick_random_quiz(
     return (row[0], row[1]) if row else None
 
 
-async def get_eligible_quiz(session: AsyncSession, user: User, quiz_id: int) -> tuple[Quiz, User] | None:
-    """Server-side re-check before starting/finishing/saving (callback data is untrusted)."""
-    conds = eligibility_conditions(
-        user, now=datetime.now(UTC), skip_cooldown_days=None, exclude_bookmarked=False
-    )
+async def get_eligible_quiz(
+    session: AsyncSession, user: User, quiz_id: int, *, max_attempts: int
+) -> tuple[Quiz, User] | None:
+    """Server-side check before showing/starting/finishing/saving (callback data is untrusted)."""
+    conds = eligibility_conditions(user, now=datetime.now(UTC), max_attempts=max_attempts, random_feed=False)
     stmt = select(Quiz, User).join(User, User.id == Quiz.owner_id).where(Quiz.id == quiz_id, *conds)
     row = (await session.execute(stmt)).first()
     return (row[0], row[1]) if row else None
 
 
-async def bookmarked_quizzes(session: AsyncSession, user: User, limit: int = 50) -> list[tuple[Quiz, User]]:
-    """User's saved quizzes that are still answerable (paused/deleted/blocked ones are filtered out)."""
-    conds = eligibility_conditions(
-        user, now=datetime.now(UTC), skip_cooldown_days=None, exclude_bookmarked=False
+async def attempts_used(session: AsyncSession, user_id: int, quiz_id: int) -> int:
+    stmt = (
+        select(func.count())
+        .select_from(Attempt)
+        .where(Attempt.user_id == user_id, Attempt.quiz_id == quiz_id)
     )
+    return int((await session.execute(stmt)).scalar_one())
+
+
+async def bookmarked_quizzes(
+    session: AsyncSession, user: User, *, max_attempts: int, limit: int = 50
+) -> list[tuple[Quiz, User]]:
+    """Saved quizzes that are still answerable (paused/deleted/blocked/used-up ones are filtered out)."""
+    conds = eligibility_conditions(user, now=datetime.now(UTC), max_attempts=max_attempts, random_feed=False)
     stmt = (
         select(Quiz, User)
         .join(User, User.id == Quiz.owner_id)
@@ -95,3 +125,58 @@ async def bookmarked_quizzes(session: AsyncSession, user: User, limit: int = 50)
         .limit(limit)
     )
     return [(r[0], r[1]) for r in (await session.execute(stmt)).all()]
+
+
+@dataclass(frozen=True)
+class HistoryRow:
+    quiz: Quiz
+    owner: User
+    tries: int
+    passed: bool
+    revoked: bool
+    best: int
+    last_at: datetime
+    can_retry: bool
+
+
+async def history(
+    session: AsyncSession, user: User, *, max_attempts: int, limit: int = 20
+) -> list[HistoryRow]:
+    """Quizzes the user answered, newest first, with whether they can answer again."""
+    agg = (
+        select(
+            Attempt.quiz_id.label("quiz_id"),
+            func.count().label("tries"),
+            func.max(case((and_(Attempt.passed.is_(True), Attempt.revoked_at.is_(None)), 1), else_=0)).label(
+                "passed"
+            ),
+            func.max(case((Attempt.revoked_at.is_not(None), 1), else_=0)).label("revoked"),
+            func.max(Attempt.correct_count).label("best"),
+            func.max(Attempt.created_at).label("last_at"),
+        )
+        .where(Attempt.user_id == user.id)
+        .group_by(Attempt.quiz_id)
+        .subquery()
+    )
+    stmt = (
+        select(Quiz, User, agg.c.tries, agg.c.passed, agg.c.revoked, agg.c.best, agg.c.last_at)
+        .join(agg, agg.c.quiz_id == Quiz.id)
+        .join(User, User.id == Quiz.owner_id)
+        .order_by(desc(agg.c.last_at))
+        .limit(limit)
+    )
+    rows = (await session.execute(stmt)).all()
+    out: list[HistoryRow] = []
+    for quiz, owner, tries, passed, revoked, best, last_at in rows:
+        can_retry = (
+            not passed
+            and not revoked
+            and int(tries) < max_attempts
+            and await get_eligible_quiz(session, user, quiz.id, max_attempts=max_attempts) is not None
+        )
+        out.append(
+            HistoryRow(
+                quiz, owner, int(tries), bool(passed), bool(revoked), int(best or 0), last_at, can_retry
+            )
+        )
+    return out

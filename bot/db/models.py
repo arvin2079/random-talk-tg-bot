@@ -77,6 +77,8 @@ class Quiz(Base):
     min_correct: Mapped[int] = mapped_column(Integer)
     question_count: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(16), default=QuizStatus.ACTIVE, index=True)
+    # Random, unguessable code used in share links: t.me/<bot>?start=q_<share_code>
+    share_code: Mapped[str | None] = mapped_column(String(16), unique=True)
     attempts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     passes_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -95,8 +97,8 @@ class Question(Base):
 class Attempt(Base):
     __tablename__ = "attempts"
     __table_args__ = (
-        # Each user can answer a quiz only once, ever.
-        UniqueConstraint("user_id", "quiz_id", name="uq_attempts_user_quiz"),
+        # attempt_no is 1..max_attempts_per_quiz; the unique key makes double-submits impossible.
+        UniqueConstraint("user_id", "quiz_id", "attempt_no", name="uq_attempts_user_quiz_no"),
         Index("ix_attempts_owner_passed", "owner_id", "passed"),
         Index("ix_attempts_user_passed", "user_id", "passed"),
     )
@@ -110,6 +112,7 @@ class Attempt(Base):
     correct_count: Mapped[int] = mapped_column(Integer)
     total: Mapped[int] = mapped_column(Integer)
     passed: Mapped[bool] = mapped_column(Boolean)
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # revoked by an admin
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True

@@ -67,9 +67,10 @@ def quiz_detail_kb(quiz: Quiz) -> InlineKeyboardMarkup:
         b.button(text=S.BTN_RESUME, callback_data=MyQuizCb(action="resume", quiz_id=quiz.id))
     b.button(text=S.BTN_CHANGE_K, callback_data=MyQuizCb(action="k", quiz_id=quiz.id))
     b.button(text=S.BTN_EDIT_ANSWER, callback_data=MyQuizCb(action="edit", quiz_id=quiz.id))
+    b.button(text=S.BTN_SHARE, callback_data=MyQuizCb(action="share", quiz_id=quiz.id))
     b.button(text=S.BTN_DELETE, callback_data=MyQuizCb(action="del", quiz_id=quiz.id))
     b.button(text=S.BTN_BACK, callback_data=MyQuizCb(action="list"))
-    b.adjust(2, 2, 1)
+    b.adjust(2, 2, 2, 1)
     return b.as_markup()
 
 
@@ -93,17 +94,48 @@ def choose_question_kb(quiz_id: int, questions: list[Question]) -> InlineKeyboar
     return b.as_markup()
 
 
-def play_card_kb(quiz_id: int, *, saved: bool = False) -> InlineKeyboardMarkup:
+def play_card_kb(quiz_id: int, *, saved: bool = False, source: str = "r") -> InlineKeyboardMarkup:
+    """source: r=random feed, s=saved list, v=history/share link."""
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_START, callback_data=PlayCb(action="start", quiz_id=quiz_id))
-    if saved:
+    if source == "r":
+        b.button(text=S.BTN_SKIP, callback_data=PlayCb(action="skip", quiz_id=quiz_id))
+        b.button(text=S.BTN_SAVE, callback_data=PlayCb(action="save", quiz_id=quiz_id, src="r"))
+        b.adjust(2, 1)
+    elif source == "s":
         b.button(text=S.BTN_UNSAVE, callback_data=PlayCb(action="unsave", quiz_id=quiz_id))
         b.button(text=S.BTN_BACK, callback_data=PlayCb(action="saved"))
         b.adjust(1, 2)
     else:
-        b.button(text=S.BTN_SKIP, callback_data=PlayCb(action="skip", quiz_id=quiz_id))
-        b.button(text=S.BTN_SAVE, callback_data=PlayCb(action="save", quiz_id=quiz_id))
-        b.adjust(2, 1)
+        if not saved:
+            b.button(text=S.BTN_SAVE, callback_data=PlayCb(action="save", quiz_id=quiz_id, src="v"))
+        b.button(text=S.BTN_HISTORY, callback_data=PlayCb(action="history"))
+        b.adjust(1, 2 if not saved else 1)
+    return b.as_markup()
+
+
+def play_fail_kb(quiz_id: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_RETRY_QUIZ, callback_data=PlayCb(action="view", quiz_id=quiz_id))
+    b.button(text=S.BTN_NEXT_QUIZ, callback_data=PlayCb(action="next"))
+    return b.as_markup()
+
+
+def history_kb(retry_ids: list[int]) -> InlineKeyboardMarkup | None:
+    if not retry_ids:
+        return None
+    b = InlineKeyboardBuilder()
+    for qid in retry_ids:
+        b.button(text=f"🔁 #{qid}", callback_data=PlayCb(action="view", quiz_id=qid))
+    b.adjust(3)
+    return b.as_markup()
+
+
+def share_kb(link: str, invite: str) -> InlineKeyboardMarkup:
+    from urllib.parse import quote
+
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_SHARE_SEND, url=f"https://t.me/share/url?url={quote(link)}&text={quote(invite)}")
     return b.as_markup()
 
 

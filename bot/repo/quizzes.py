@@ -1,9 +1,22 @@
+import secrets
 from collections.abc import Sequence
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import Question, Quiz, QuizStatus, User
+
+
+def new_share_code() -> str:
+    """~48 random bits, URL/start-param safe ([A-Za-z0-9_-])."""
+    return secrets.token_urlsafe(6)
+
+
+async def get_by_share_code(session: AsyncSession, code: str) -> Quiz | None:
+    if not code or len(code) > 16:
+        return None
+    stmt = select(Quiz).where(Quiz.share_code == code, Quiz.status != QuizStatus.DELETED)
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def count_live(session: AsyncSession, owner_id: int) -> int:
@@ -21,7 +34,11 @@ async def create_quiz(
     if not items or not 1 <= min_correct <= len(items):
         raise ValueError("invalid quiz")
     quiz = Quiz(
-        owner_id=owner_id, min_correct=min_correct, question_count=len(items), status=QuizStatus.ACTIVE
+        owner_id=owner_id,
+        min_correct=min_correct,
+        question_count=len(items),
+        status=QuizStatus.ACTIVE,
+        share_code=new_share_code(),
     )
     session.add(quiz)
     await session.flush()

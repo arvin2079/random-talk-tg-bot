@@ -16,14 +16,15 @@ class CreateCb(CallbackData, prefix="qc"):
 
 
 class MyQuizCb(CallbackData, prefix="mq"):
-    action: str  # list | view | pause | resume | del | delok | k | setk | edit | ans
+    action: str  # list | view | pause | resume | del | delok | k | setk | edit | ans | share
     quiz_id: int = 0
     extra: int = 0
 
 
 class PlayCb(CallbackData, prefix="pl"):
-    action: str  # next | start | skip | cancel | retry | save | unsave | saved | open
+    action: str  # next | start | skip | cancel | retry | save | unsave | saved | open | view | history
     quiz_id: int = 0
+    src: str = ""  # where a card was shown: r=random feed, s=saved list, v=history/share link
 
 
 class PeerCb(CallbackData, prefix="pr"):

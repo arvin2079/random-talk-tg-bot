@@ -25,9 +25,9 @@ class ForceJoinMiddleware(BaseMiddleware):
         if not missing:
             return await handler(event, data)
 
-        # Remember a referral code from /start even when blocked by the gate.
+        # Remember the /start payload (referral / shared quiz) even when blocked by the gate.
         if isinstance(event, Message) and event.text and event.text.startswith("/start"):
-            await maybe_store_referral(data, event.text)
+            await capture_start_payload(data, event.text)
         markup = join_gate(missing)
         if isinstance(event, CallbackQuery):
             await event.answer()
@@ -38,21 +38,37 @@ class ForceJoinMiddleware(BaseMiddleware):
         return None
 
 
-async def maybe_store_referral(data: dict[str, Any], text: str) -> None:
-    """Store referred_by for brand-new users from `/start ref_<id>`. Credit happens after onboarding."""
+def start_payload(text: str) -> str:
+    parts = text.split(maxsplit=1)
+    return parts[1].strip()[:64] if len(parts) == 2 else ""
+
+
+async def capture_start_payload(data: dict[str, Any], text: str) -> None:
+    """Handle `/start ref_<id>` and `/start q_<share_code>`.
+
+    - A shared quiz is remembered and opened after the join gate / signup.
+    - For brand-new users, the referrer (or the shared quiz's owner) is stored; credit happens
+      only after onboarding.
+    """
+    from bot.handlers.play import remember_shared_quiz  # local import avoids a cycle
+    from bot.repo.quizzes import get_by_share_code
+
     user: User = data["user"]
+    session = data["session"]
+    payload = start_payload(text)
+    referrer_id: int | None = None
+    if payload.startswith("q_"):
+        code = payload[2:]
+        await remember_shared_quiz(data["redis"], user.id, code)
+        quiz = await get_by_share_code(session, code)
+        referrer_id = quiz.owner_id if quiz else None
+    elif payload.startswith("ref_") and payload[4:].isdigit():
+        referrer_id = int(payload[4:])
+
+    if referrer_id is None or referrer_id == user.id:
+        return
     if not data.get("is_new_user") or user.referred_by is not None:
         return
-    parts = text.split(maxsplit=1)
-    if len(parts) != 2 or not parts[1].startswith("ref_"):
-        return
-    raw = parts[1][4:]
-    if not raw.isdigit():
-        return
-    referrer_id = int(raw)
-    if referrer_id == user.id:
-        return
-    session = data["session"]
     referrer = await session.get(User, referrer_id)
     if referrer is not None and referrer.deleted_at is None and not referrer.is_banned:
         user.referred_by = referrer_id

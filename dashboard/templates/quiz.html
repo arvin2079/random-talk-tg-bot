@@ -9,6 +9,7 @@
     <dt>بیوی صاحب</dt><dd class="pre">{{ owner.bio if owner and owner.bio else '—' }}</dd>
     <dt>حد قبولی</dt><dd>{{ quiz.min_correct }} از {{ quiz.question_count }}</dd>
     <dt>تلاش / قبولی</dt><dd>{{ quiz.attempts_count }} / {{ quiz.passes_count }}</dd>
+    <dt>کد لینک اشتراک</dt><dd dir="ltr">{{ ('q_' ~ quiz.share_code) if quiz.share_code else '—' }}</dd>
     <dt>ساخته‌شده</dt><dd dir="ltr">{{ quiz.created_at.strftime('%Y-%m-%d %H:%M') if quiz.created_at }}</dd>
   </dl>
   <div class="actions">
@@ -38,7 +39,7 @@
   <div class="row between">
     <strong>
       <a href="/users/{{ u.id }}" dir="ltr">{{ '@' ~ u.username if u.username else u.id }}</a> {{ SEX.get(u.sex or '', '') }} {% if u.is_banned %}🚫{% endif %}
-      — {{ a.correct_count }}/{{ a.total }}
+      — تلاش {{ a.attempt_no }} — {{ a.correct_count }}/{{ a.total }}
       {% if a.revoked_at %}🚫 لغوشده{% elif a.passed %}✅ قبول{% else %}❌ رد{% endif %}
       <small class="muted" dir="ltr">{{ a.created_at.strftime('%Y-%m-%d %H:%M') if a.created_at }}</small>
     </strong>

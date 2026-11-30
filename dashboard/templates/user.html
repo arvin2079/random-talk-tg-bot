@@ -54,7 +54,7 @@
   <tr class="{{ 'revoked' if a.revoked_at }}">
     <td><a href="/quizzes/{{ a.quiz_id }}">#{{ a.quiz_id }}</a></td>
     <td dir="ltr"><a href="/users/{{ a.owner_id }}">{{ a.owner_id }}</a></td>
-    <td>{{ a.correct_count }}/{{ a.total }} {% if a.revoked_at %}🚫 لغوشده{% elif a.passed %}✅ قبول{% else %}❌ رد{% endif %}</td>
+    <td>تلاش {{ a.attempt_no }}: {{ a.correct_count }}/{{ a.total }} {% if a.revoked_at %}🚫 لغوشده{% elif a.passed %}✅ قبول{% else %}❌ رد{% endif %}</td>
     <td dir="ltr">{{ a.created_at.strftime('%Y-%m-%d %H:%M') if a.created_at }}</td>
     <td>{% if not a.revoked_at %}
       <form method="post" action="/attempts/{{ a.id }}/revoke" class="inline">

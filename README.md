@@ -6,7 +6,14 @@ get these quizzes at random, with no hint of who wrote them. An AI model (throug
 whether each answer means the same as the owner's answer (default model: `typesafe/jev-router`). If someone passes, both people get each
 other's Telegram contact and bio. No messages go through the bot.
 
-The quiz card shows the owner's bio before you choose to answer. Users can save a quiz with 🔖 to answer it later. Each user can answer a given quiz only once, ever.
+The quiz card shows the owner's bio and the quiz's attempt counts before you choose to answer.
+- **Attempts:** each user can answer a quiz up to N times (dashboard setting, default 2).
+  Passing, or an admin revoking a result, ends their chances on that quiz.
+- **📜 History:** lists every quiz you answered, with a 🔁 button wherever you still have attempts left.
+- **🔖 Save for later:** keeps a quiz in your saved list to answer it later.
+- **🔗 Share links:** every quiz has a link (`t.me/<bot>?start=q_<code>`) its owner can post anywhere.
+  People who open it go through the join gate and signup, then land on that quiz. The code is
+  random, so quizzes can't be found by guessing numbers.
 
 **Stack:** Python 3.12 · aiogram 3 · PostgreSQL · Redis · Docker Compose.
 

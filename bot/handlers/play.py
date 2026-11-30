@@ -6,6 +6,7 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from redis.asyncio import Redis
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,13 +15,27 @@ from bot import strings_fa as S
 from bot.db.models import Attempt, Bookmark, Quiz, Skip, User
 from bot.keyboards.callbacks import PlayCb
 from bot.keyboards.main import peer_kb
-from bot.keyboards.quiz import bookmarks_kb, play_cancel_kb, play_card_kb, play_next_kb, play_retry_kb
+from bot.keyboards.quiz import (
+    bookmarks_kb,
+    history_kb,
+    play_cancel_kb,
+    play_card_kb,
+    play_fail_kb,
+    play_next_kb,
+    play_retry_kb,
+)
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
 from bot.services.gamification import POINTS_ATTEMPTED, POINTS_PASS, POINTS_PASSED, difficulty
 from bot.services.judge import Judge, JudgeItem, JudgeUnavailable
 from bot.services.limits import Limits
-from bot.services.matching import bookmarked_quizzes, get_eligible_quiz, pick_random_quiz
+from bot.services.matching import (
+    attempts_used,
+    bookmarked_quizzes,
+    get_eligible_quiz,
+    history,
+    pick_random_quiz,
+)
 from bot.services.text import validate_text
 from bot.states import Play
 from bot.views import contact_card, fa, text_error
@@ -42,18 +57,51 @@ async def _quota_text(user: User, rs: RuntimeSettings, limits: Limits) -> str:
     )
 
 
-def card_text(quiz: Quiz, owner: User, left: int) -> str:
-    return (
-        S.PLAY_CARD.format(
-            sex=S.SEX_ICON.get(owner.sex or "", "❔"),
-            bio=escape(owner.bio or "—"),  # owner text → always HTML-escaped
-            n=fa(quiz.question_count),
-            k=fa(quiz.min_correct),
-            difficulty=S.DIFFICULTY[difficulty(quiz.attempts_count, quiz.passes_count).value],
-            left=fa(max(left, 0)),
-        )
-        + S.ONE_SHOT_NOTE
-    )
+async def max_attempts(rs: RuntimeSettings) -> int:
+    return await rs.get_int("max_attempts_per_quiz")
+
+
+def card_text(quiz: Quiz, owner: User, left: int, mine: int, max_att: int) -> str:
+    return S.PLAY_CARD.format(
+        sex=S.SEX_ICON.get(owner.sex or "", "❔"),
+        bio=escape(owner.bio or "—"),  # owner text → always HTML-escaped
+        n=fa(quiz.question_count),
+        k=fa(quiz.min_correct),
+        difficulty=S.DIFFICULTY[difficulty(quiz.attempts_count, quiz.passes_count).value],
+        attempts=fa(quiz.attempts_count),
+        passes=fa(quiz.passes_count),
+        mine=fa(mine),
+        max=fa(max_att),
+        left=fa(max(left, 0)),
+    ) + S.ATTEMPTS_NOTE.format(max=fa(max_att))
+
+
+async def show_card(
+    target: Message,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    quiz_id: int,
+    *,
+    edit: bool,
+    source: str,
+) -> bool:
+    """Show one quiz's card (history / saved list / share link). Returns False if not answerable."""
+    max_att = await max_attempts(rs)
+    picked = await get_eligible_quiz(session, user, quiz_id, max_attempts=max_att)
+    if picked is None:
+        return False
+    quiz, owner = picked
+    left = await daily_limit(user, rs) - await limits.used("attempt", user.id)
+    saved = await session.get(Bookmark, (user.id, quiz.id)) is not None
+    text = card_text(quiz, owner, left, await attempts_used(session, user.id, quiz.id), max_att)
+    markup = play_card_kb(quiz.id, saved=saved, source=source)
+    if edit:
+        await target.edit_text(text, reply_markup=markup)
+    else:
+        await target.answer(text, reply_markup=markup)
+    return True
 
 
 async def deal(
@@ -79,8 +127,8 @@ async def deal(
             text, markup = S.PLAY_NONE, None
         else:
             quiz, owner = picked
-            text = card_text(quiz, owner, limit - used)
-            markup = play_card_kb(quiz.id)
+            text = card_text(quiz, owner, limit - used, 0, await max_attempts(rs))
+            markup = play_card_kb(quiz.id, source="r")
     if edit:
         await target.edit_text(text, reply_markup=markup)
     else:
@@ -129,7 +177,8 @@ async def cb_save(
     limits: Limits,
 ) -> None:
     # Only quizzes the user could actually answer can be saved (callback data is untrusted).
-    if await get_eligible_quiz(session, user, callback_data.quiz_id) is None:
+    max_att = await max_attempts(rs)
+    if await get_eligible_quiz(session, user, callback_data.quiz_id, max_attempts=max_att) is None:
         await cb.answer(S.QUIZ_GONE, show_alert=True)
         return
     if await session.get(Bookmark, (user.id, callback_data.quiz_id)) is None:
@@ -142,11 +191,18 @@ async def cb_save(
         await session.flush()
     await cb.answer(S.SAVED, show_alert=True)
     if isinstance(cb.message, Message):
-        await deal(cb.message, user, session, rs, limits, edit=True)
+        if callback_data.src == "r":
+            await deal(cb.message, user, session, rs, limits, edit=True)
+        else:
+            await show_card(
+                cb.message, user, session, rs, limits, callback_data.quiz_id, edit=True, source="v"
+            )
 
 
-async def show_bookmarks(target: Message, user: User, session: AsyncSession, *, edit: bool = False) -> None:
-    rows = await bookmarked_quizzes(session, user)
+async def show_bookmarks(
+    target: Message, user: User, session: AsyncSession, rs: RuntimeSettings, *, edit: bool = False
+) -> None:
+    rows = await bookmarked_quizzes(session, user, max_attempts=await max_attempts(rs))
     # Drop saved quizzes that are no longer answerable (deleted, paused, owner banned/blocked…).
     keep = [q.id for q, _ in rows]
     await session.execute(
@@ -175,14 +231,14 @@ async def show_bookmarks(target: Message, user: User, session: AsyncSession, *, 
 
 
 @router.callback_query(PlayCb.filter(F.action == "saved"))
-async def cb_saved_list(cb: CallbackQuery, user: User, session: AsyncSession) -> None:
+async def cb_saved_list(cb: CallbackQuery, user: User, session: AsyncSession, rs: RuntimeSettings) -> None:
     await cb.answer()
     if isinstance(cb.message, Message):
-        await show_bookmarks(cb.message, user, session, edit=True)
+        await show_bookmarks(cb.message, user, session, rs, edit=True)
 
 
-@router.callback_query(PlayCb.filter(F.action == "open"))
-async def cb_open_saved(
+@router.callback_query(PlayCb.filter(F.action.in_({"open", "view"})))
+async def cb_open_card(
     cb: CallbackQuery,
     callback_data: PlayCb,
     user: User,
@@ -190,27 +246,106 @@ async def cb_open_saved(
     rs: RuntimeSettings,
     limits: Limits,
 ) -> None:
-    picked = await get_eligible_quiz(session, user, callback_data.quiz_id)
-    if picked is None or await session.get(Bookmark, (user.id, callback_data.quiz_id)) is None:
-        await cb.answer(S.QUIZ_GONE, show_alert=True)
+    if not isinstance(cb.message, Message):
+        await cb.answer()
+        return
+    source = "s" if callback_data.action == "open" else "v"
+    if not await show_card(
+        cb.message, user, session, rs, limits, callback_data.quiz_id, edit=True, source=source
+    ):
+        await cb.answer(S.SHARED_GONE, show_alert=True)
         return
     await cb.answer()
-    quiz, owner = picked
-    left = await daily_limit(user, rs) - await limits.used("attempt", user.id)
-    if isinstance(cb.message, Message):
-        await cb.message.edit_text(
-            card_text(quiz, owner, left), reply_markup=play_card_kb(quiz.id, saved=True)
-        )
 
 
 @router.callback_query(PlayCb.filter(F.action == "unsave"))
-async def cb_unsave(cb: CallbackQuery, callback_data: PlayCb, user: User, session: AsyncSession) -> None:
+async def cb_unsave(
+    cb: CallbackQuery, callback_data: PlayCb, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
     await session.execute(
         delete(Bookmark).where(Bookmark.user_id == user.id, Bookmark.quiz_id == callback_data.quiz_id)
     )
     await cb.answer(S.UNSAVED)
     if isinstance(cb.message, Message):
-        await show_bookmarks(cb.message, user, session, edit=True)
+        await show_bookmarks(cb.message, user, session, rs, edit=True)
+
+
+async def show_history(
+    target: Message, user: User, session: AsyncSession, rs: RuntimeSettings, *, edit: bool = False
+) -> None:
+    max_att = await max_attempts(rs)
+    rows = await history(session, user, max_attempts=max_att)
+    if not rows:
+        text, markup = S.HISTORY_EMPTY, None
+    else:
+        lines = [S.HISTORY_TITLE, ""]
+        for r in rows:
+            status = (
+                "passed" if r.passed else "revoked" if r.revoked else "retry" if r.can_retry else "failed"
+            )
+            lines.append(
+                S.HISTORY_LINE.format(
+                    status=S.HISTORY_STATUS[status],
+                    id=r.quiz.id,
+                    sex=S.SEX_ICON.get(r.owner.sex or "", ""),
+                    best=fa(r.best),
+                    n=fa(r.quiz.question_count),
+                    tries=fa(r.tries),
+                    max=fa(max_att),
+                )
+            )
+        retry_ids = [r.quiz.id for r in rows if r.can_retry]
+        if retry_ids:
+            lines.append(S.HISTORY_HINT)
+        text, markup = "\n".join(lines), history_kb(retry_ids)
+    if edit:
+        await target.edit_text(text, reply_markup=markup)
+    else:
+        await target.answer(text, reply_markup=markup)
+
+
+@router.callback_query(PlayCb.filter(F.action == "history"))
+async def cb_history(cb: CallbackQuery, user: User, session: AsyncSession, rs: RuntimeSettings) -> None:
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await show_history(cb.message, user, session, rs, edit=True)
+
+
+PENDING_KEY = "pending_quiz:{uid}"
+
+
+async def remember_shared_quiz(redis: Redis, user_id: int, code: str) -> None:
+    """A user opened a share link but must join channels / sign up first: open it afterwards."""
+    if code and len(code) <= 16:
+        await redis.set(PENDING_KEY.format(uid=user_id), code, ex=86400)
+
+
+async def open_shared_quiz(
+    target: Message,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+    code: str | None = None,
+) -> bool:
+    """Open the quiz from a share link (or the one remembered from before signup). True if handled."""
+    key = PENDING_KEY.format(uid=user.id)
+    if code is None:
+        raw = await redis.get(key)
+        if not raw:
+            return False
+        code = str(raw)
+    await redis.delete(key)
+    quiz = await quiz_repo.get_by_share_code(session, code)
+    if quiz is not None and quiz.owner_id == user.id:
+        await target.answer(S.SHARED_OWN)
+        return True
+    if quiz is None or not await show_card(
+        target, user, session, rs, limits, quiz.id, edit=False, source="v"
+    ):
+        await target.answer(S.SHARED_GONE)
+    return True
 
 
 @router.callback_query(PlayCb.filter(F.action == "start"))
@@ -230,7 +365,9 @@ async def cb_start(
         await cb.answer()
         await cb.message.edit_text(await _quota_text(user, rs, limits))
         return
-    picked = await get_eligible_quiz(session, user, callback_data.quiz_id)
+    picked = await get_eligible_quiz(
+        session, user, callback_data.quiz_id, max_attempts=await max_attempts(rs)
+    )
     if picked is None:
         await cb.answer(S.QUIZ_GONE, show_alert=True)
         return
@@ -340,7 +477,8 @@ async def finish_attempt(
         answers: list[str] = data.get("answers", [])
 
         # Re-check everything server-side: quiz may have been paused/deleted, quota may be gone.
-        picked = await get_eligible_quiz(session, user, quiz_id)
+        max_att = await max_attempts(rs)
+        picked = await get_eligible_quiz(session, user, quiz_id, max_attempts=max_att)
         questions = await quiz_repo.get_questions(session, quiz_id) if picked else []
         if picked is None or [q.id for q in questions] != qids or len(answers) != len(qids):
             await state.clear()
@@ -367,6 +505,7 @@ async def finish_attempt(
 
         correct = sum(verdicts)
         passed = correct >= quiz.min_correct
+        attempt_no = await attempts_used(session, user.id, quiz.id) + 1
         session.add(
             Attempt(
                 quiz_id=quiz.id,
@@ -377,18 +516,21 @@ async def finish_attempt(
                 correct_count=correct,
                 total=len(verdicts),
                 passed=passed,
+                attempt_no=attempt_no,
             )
         )
         try:
-            await session.flush()  # DB unique (user_id, quiz_id): one attempt per quiz, ever
+            await session.flush()  # DB unique (user_id, quiz_id, attempt_no): no double-submits
         except IntegrityError:
             await session.rollback()
             await state.clear()
             await status.edit_text(S.QUIZ_GONE, reply_markup=play_next_kb())
             return
-        await session.execute(
-            delete(Bookmark).where(Bookmark.user_id == user.id, Bookmark.quiz_id == quiz.id)
-        )
+        tries_left = max_att - attempt_no
+        if passed or tries_left <= 0:
+            await session.execute(
+                delete(Bookmark).where(Bookmark.user_id == user.id, Bookmark.quiz_id == quiz.id)
+            )
         await session.execute(
             update(Quiz)
             .where(Quiz.id == quiz.id)
@@ -411,7 +553,12 @@ async def finish_attempt(
 
         n, k = fa(len(verdicts)), fa(quiz.min_correct)
         if not passed:
-            await status.edit_text(S.RESULT_FAIL.format(c=fa(correct), n=n, k=k), reply_markup=play_next_kb())
+            text = S.RESULT_FAIL.format(c=fa(correct), n=n, k=k)
+            if tries_left > 0:
+                text += S.RESULT_FAIL_LEFT.format(left=fa(tries_left))
+                await status.edit_text(text, reply_markup=play_fail_kb(quiz.id))
+            else:
+                await status.edit_text(text + S.RESULT_FAIL_NONE, reply_markup=play_next_kb())
             return
 
         await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, p=fa(POINTS_PASS)))

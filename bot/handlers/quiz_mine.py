@@ -8,7 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import strings_fa as S
 from bot.db.models import Question, Quiz, QuizStatus, User
 from bot.keyboards.callbacks import MyQuizCb
-from bot.keyboards.quiz import choose_question_kb, confirm_delete_kb, k_kb, my_quizzes_kb, quiz_detail_kb
+from bot.keyboards.quiz import (
+    choose_question_kb,
+    confirm_delete_kb,
+    k_kb,
+    my_quizzes_kb,
+    quiz_detail_kb,
+    share_kb,
+)
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
 from bot.services.gamification import difficulty
@@ -101,6 +108,17 @@ async def cb_quiz_action(
         questions = await quiz_repo.get_questions(session, quiz.id)
         await cb.answer()
         await msg.edit_text(S.CHOOSE_QUESTION, reply_markup=choose_question_kb(quiz.id, questions))
+        return
+    elif action == "share":
+        if not quiz.share_code:  # quizzes created before share links existed
+            quiz.share_code = quiz_repo.new_share_code()
+            await session.flush()
+        me = await cb.bot.me()  # type: ignore[union-attr]
+        link = f"https://t.me/{me.username}?start=q_{quiz.share_code}"
+        await cb.answer()
+        await msg.answer(
+            S.SHARE_TEXT.format(id=quiz.id, link=link), reply_markup=share_kb(link, S.SHARE_INVITE)
+        )
         return
     elif action == "ans":
         question = await session.get(Question, callback_data.extra)
