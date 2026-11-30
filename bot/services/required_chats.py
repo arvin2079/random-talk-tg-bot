@@ -1,5 +1,7 @@
 """Adding/removing the channels & groups users must join (used by the web dashboard)."""
 
+import logging
+
 from aiogram import Bot
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramAPIError
@@ -7,6 +9,8 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import RequiredChat
+
+log = logging.getLogger(__name__)
 
 
 class ChatError(Exception):
@@ -34,12 +38,22 @@ async def add_chat(session: AsyncSession, bot: Bot, raw_ref: str) -> tuple[Requi
     try:
         chat = await bot.get_chat(ref)
     except TelegramAPIError as e:
+        log.warning("add_chat: get_chat(%r) failed: %s", ref, e)
         raise ChatError("not_found") from e
     try:
         me = await bot.me()
         member = await bot.get_chat_member(chat.id, me.id)
     except TelegramAPIError as e:
+        log.warning("add_chat: get_chat_member(chat=%s type=%s) failed: %s", chat.id, chat.type, e)
         raise ChatError("not_admin") from e
+    log.info(
+        "add_chat: ref=%r -> chat=%s type=%s title=%r bot_status=%s",
+        ref,
+        chat.id,
+        chat.type,
+        chat.title,
+        member.status,
+    )
     if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR):
         raise ChatError("not_admin")
 
