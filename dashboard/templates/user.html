@@ -32,7 +32,7 @@
 {% for q in quizzes %}
 <section class="card">
   <div class="row between">
-    <strong>#{{ q.id }} — {{ STATUS.get(q.status, q.status) }} · حد قبولی {{ q.min_correct }} از {{ q.question_count }} · تلاش {{ q.attempts_count }} · قبولی {{ q.passes_count }}</strong>
+    <strong><a href="/quizzes/{{ q.id }}">#{{ q.id }}</a> — {{ STATUS.get(q.status, q.status) }} · حد قبولی {{ q.min_correct }} از {{ q.question_count }} · تلاش {{ q.attempts_count }} · قبولی {{ q.passes_count }}</strong>
     <form method="post" action="/users/{{ u.id }}/action" class="inline">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="action" value="delete_quiz">
@@ -47,4 +47,24 @@
 {% else %}
 <p class="muted">سؤالی ندارد.</p>
 {% endfor %}
+<h2>سؤال‌هایی که جواب داده</h2>
+<table>
+  <tr><th>سؤال</th><th>صاحب</th><th>نتیجه</th><th>تاریخ</th><th></th></tr>
+  {% for a in answered %}
+  <tr class="{{ 'revoked' if a.revoked_at }}">
+    <td><a href="/quizzes/{{ a.quiz_id }}">#{{ a.quiz_id }}</a></td>
+    <td dir="ltr"><a href="/users/{{ a.owner_id }}">{{ a.owner_id }}</a></td>
+    <td>{{ a.correct_count }}/{{ a.total }} {% if a.revoked_at %}🚫 لغوشده{% elif a.passed %}✅ قبول{% else %}❌ رد{% endif %}</td>
+    <td dir="ltr">{{ a.created_at.strftime('%Y-%m-%d %H:%M') if a.created_at }}</td>
+    <td>{% if not a.revoked_at %}
+      <form method="post" action="/attempts/{{ a.id }}/revoke" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="back" value="/users/{{ u.id }}">
+        <button class="danger">لغو دسترسی</button>
+      </form>{% endif %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="5" class="muted">هنوز به سؤالی جواب نداده.</td></tr>
+  {% endfor %}
+</table>
 {% endblock %}

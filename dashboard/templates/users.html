@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ban.html" import ban_button %}
 {% block title %}کاربران{% endblock %}
 {% block content %}
 <h1>کاربران</h1>
@@ -8,7 +9,7 @@
 </form>
 <h2>آخرین کاربران</h2>
 <table>
-  <tr><th>آیدی</th><th>یوزرنیم</th><th>جنسیت</th><th>امتیاز</th><th>وضعیت</th></tr>
+  <tr><th>آیدی</th><th>یوزرنیم</th><th>جنسیت</th><th>امتیاز</th><th>وضعیت</th><th></th></tr>
   {% for u in users %}
   <tr>
     <td dir="ltr"><a href="/users/{{ u.id }}">{{ u.id }}</a></td>
@@ -16,6 +17,7 @@
     <td>{{ SEX.get(u.sex or '', '—') }}</td>
     <td>{{ u.points }}</td>
     <td>{% if u.is_banned %}🚫 بن{% elif u.deleted_at %}حذف‌شده{% elif u.onboarded_at %}✅ فعال{% else %}ناقص{% endif %}</td>
+    <td>{{ ban_button(u, '/users', csrf) }}</td>
   </tr>
   {% endfor %}
 </table>

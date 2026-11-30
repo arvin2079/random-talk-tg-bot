@@ -6,7 +6,7 @@ get these quizzes at random, with no hint of who wrote them. An AI model (throug
 whether each answer means the same as the owner's answer (default model: `typesafe/jev-router`). If someone passes, both people get each
 other's Telegram contact and bio. No messages go through the bot.
 
-Users can save a quiz with 🔖 to answer it later. Each user can answer a given quiz only once, ever.
+The quiz card shows the owner's bio before you choose to answer. Users can save a quiz with 🔖 to answer it later. Each user can answer a given quiz only once, ever.
 
 **Stack:** Python 3.12 · aiogram 3 · PostgreSQL · Redis · Docker Compose.
 
@@ -51,7 +51,13 @@ What it manages:
 - **Required chats:** channels and groups users must join (the bot must be an admin in each).
 - **Settings:** daily limits, quiz limits, the save-for-later limit, report thresholds, the AI model,
   and a daily cap on AI calls. Changes reach the bot within a minute.
-- **Users:** search, ban or unban, change sex, view and delete quizzes, dismiss reports.
+- **Quizzes:** every quiz with its questions and the owner's correct answers, plus every attempt:
+  who answered, what they wrote for each question, the AI's verdict, and the score.
+  **Revoke** removes that user's unlock on the quiz (from both people's lists) and takes back its
+  points. The user still can't answer that quiz again. Contact messages already delivered can't be un-sent.
+  Quizzes can also be hidden, shown again, or deleted.
+- **Users:** search, ban or unban, change sex, see their quizzes and the quizzes they answered, dismiss reports.
+  Ban/unban buttons also appear next to users on the quiz, user-list and reports pages.
 - **Reports, stats, and a text message to all users.**
 
 **Login protection:**

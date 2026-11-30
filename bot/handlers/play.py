@@ -46,6 +46,7 @@ def card_text(quiz: Quiz, owner: User, left: int) -> str:
     return (
         S.PLAY_CARD.format(
             sex=S.SEX_ICON.get(owner.sex or "", "❔"),
+            bio=escape(owner.bio or "—"),  # owner text → always HTML-escaped
             n=fa(quiz.question_count),
             k=fa(quiz.min_correct),
             difficulty=S.DIFFICULTY[difficulty(quiz.attempts_count, quiz.passes_count).value],

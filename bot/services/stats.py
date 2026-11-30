@@ -30,8 +30,10 @@ async def collect(session: AsyncSession, redis: Redis, day_key: str) -> dict[str
         "hidden_quizzes": await count(Quiz, Quiz.status == QuizStatus.HIDDEN),
         "attempts": await count(Attempt),
         "attempts_today": await count(Attempt, Attempt.created_at > since),
-        "passes": await count(Attempt, Attempt.passed.is_(True)),
-        "passes_today": await count(Attempt, Attempt.passed.is_(True), Attempt.created_at > since),
+        "passes": await count(Attempt, Attempt.passed.is_(True), Attempt.revoked_at.is_(None)),
+        "passes_today": await count(
+            Attempt, Attempt.passed.is_(True), Attempt.revoked_at.is_(None), Attempt.created_at > since
+        ),
         "bookmarks": await count(Bookmark),
         "open_reports": await count(Report, Report.status == "open"),
         "ai_calls_today": int(ai_calls or 0),

@@ -169,3 +169,37 @@ async def test_one_attempt_unique_constraint(session: AsyncSession) -> None:
     session.add(Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=2, total=2, passed=True))
     with pytest.raises(IntegrityError):
         await session.flush()
+
+
+async def test_revoke_attempt(session: AsyncSession) -> None:
+    from bot.repo.attempts import unlocked_by, unlocked_me
+    from bot.services.moderation import revoke_attempt
+
+    me, owner = mk_user(1, "male", points=10), mk_user(2, "female", points=5)
+    session.add_all([me, owner])
+    await session.flush()
+    q = await mk_quiz(session, 2)
+    q2 = await mk_quiz(session, 2)
+    q.attempts_count, q.passes_count = 1, 1
+    a = Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=2, total=2, passed=True, created_at=NOW)
+    session.add(a)
+    await session.flush()
+    assert await are_connected(session, 1, 2)
+
+    assert await revoke_attempt(session, a)
+    assert not await revoke_attempt(session, a)  # idempotent
+    await session.flush()
+    qid, q2id = q.id, q2.id
+    session.expire_all()
+
+    assert not await are_connected(session, 1, 2)  # can't report/block anymore
+    assert await unlocked_by(session, 1) == [] and await unlocked_me(session, 2) == []
+    refreshed = await session.get(Quiz, qid, populate_existing=True)
+    assert refreshed is not None and refreshed.passes_count == 0
+    u1 = await session.get(User, 1, populate_existing=True)
+    u2 = await session.get(User, 2, populate_existing=True)
+    assert u1 is not None and u1.points == 0 and u2 is not None and u2.points == 0
+    # Still one attempt per quiz: the revoked quiz is not answerable again,
+    # but the owner's other quizzes become available again.
+    assert await get_eligible_quiz(session, u1, qid) is None
+    assert await get_eligible_quiz(session, u1, q2id) is not None

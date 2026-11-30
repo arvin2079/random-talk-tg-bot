@@ -110,6 +110,7 @@ class Attempt(Base):
     correct_count: Mapped[int] = mapped_column(Integer)
     total: Mapped[int] = mapped_column(Integer)
     passed: Mapped[bool] = mapped_column(Boolean)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # revoked by an admin
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )

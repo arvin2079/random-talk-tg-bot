@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}سؤال‌ها{% endblock %}
+{% block content %}
+<h1>سؤال‌ها <small class="muted">({{ total }})</small></h1>
+<form method="get" action="/quizzes" class="row card">
+  <input name="q" maxlength="20" placeholder="شماره سؤال (مثلاً 12)" dir="ltr">
+  <select name="status">
+    <option value="" {{ 'selected' if not status }}>همه (به‌جز حذف‌شده)</option>
+    {% for key, label in STATUS.items() %}<option value="{{ key }}" {{ 'selected' if status == key }}>{{ label }}</option>{% endfor %}
+  </select>
+  <button>نمایش</button>
+</form>
+<table>
+  <tr><th>#</th><th>صاحب</th><th>پرسش‌ها</th><th>حد قبولی</th><th>تلاش / قبولی</th><th>وضعیت</th></tr>
+  {% for q, o in rows %}
+  <tr>
+    <td><a href="/quizzes/{{ q.id }}">#{{ q.id }}</a></td>
+    <td><a href="/users/{{ o.id }}" dir="ltr">{{ '@' ~ o.username if o.username else o.id }}</a> {{ SEX.get(o.sex or '', '') }}</td>
+    <td>{{ q.question_count }}</td>
+    <td>{{ q.min_correct }}</td>
+    <td>{{ q.attempts_count }} / {{ q.passes_count }}</td>
+    <td>{{ STATUS.get(q.status, q.status) }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6" class="muted">سؤالی پیدا نشد.</td></tr>
+  {% endfor %}
+</table>
+{% if pages > 1 %}
+<nav class="pager">
+  {% if page > 1 %}<a href="/quizzes?status={{ status }}&page={{ page - 1 }}">→ قبلی</a>{% endif %}
+  <span>صفحه {{ page }} از {{ pages }}</span>
+  {% if page < pages %}<a href="/quizzes?status={{ status }}&page={{ page + 1 }}">بعدی ←</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

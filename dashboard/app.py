@@ -20,8 +20,9 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 
 from bot import strings_fa as S
 from bot.config import DashboardConfig
-from bot.db.models import Quiz, QuizStatus, RequiredChat, Sex, User
+from bot.db.models import Attempt, Quiz, QuizStatus, RequiredChat, Sex, User
 from bot.db.session import make_engine, make_sessionmaker
+from bot.repo import attempts as attempt_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo import reports as report_repo
 from bot.repo.settings import SPECS, RuntimeSettings, SettingError
@@ -53,6 +54,9 @@ FLASH = {
     "bc_empty": "❌ متن پیام خالی یا خیلی طولانی است.",
     "user_not_found": "❌ کاربر پیدا نشد.",
     "invalid": "❌ مقدار نامعتبر.",
+    "banned": "🔨 کاربر بن شد؛ دیگر نمی‌تواند از ربات استفاده کند و سؤال‌هایش مخفی شد.",
+    "unbanned": "♻️ بن کاربر برداشته شد.",
+    "revoked": "🚫 دسترسی این کاربر به این سؤال لغو شد (آشنایی حذف و امتیازها برگشت داده شد).",
     "bad_login": "نام کاربری یا رمز عبور اشتباه است.",
     "locked": "⛔️ به دلیل تلاش‌های ناموفق زیاد، ورود از این آدرس موقتاً مسدود است.",
     "expired": "نشست شما منقضی شد؛ دوباره وارد شوید.",
@@ -165,6 +169,13 @@ def create_app(config: DashboardConfig) -> FastAPI:
         if not csrf_ok(sess.csrf, data.get("csrf")):
             raise NeedLogin
         return sess, data
+
+    def safe_back(raw: str, default: str) -> str:
+        """Only redirect back to our own dashboard pages (no open redirect)."""
+        allowed = ("/quizzes", "/users", "/reports")
+        if raw.startswith(allowed) and "//" not in raw and "\\" not in raw and len(raw) < 200:
+            return raw
+        return default
 
     def db() -> async_sessionmaker[AsyncSession]:
         sm: async_sessionmaker[AsyncSession] = state["sm"]
@@ -323,6 +334,7 @@ def create_app(config: DashboardConfig) -> FastAPI:
                 "questions": questions,
                 "refs": await count_referrals(s, u.id),
                 "reports": await report_repo.reasons_for(s, u.id),
+                "answered": await attempt_repo.by_user(s, u.id),
             }
         return render(request, "user.html", sess, nav="users", S=S, **ctx)
 
@@ -330,6 +342,7 @@ def create_app(config: DashboardConfig) -> FastAPI:
     async def user_action(request: Request, user_id: int) -> Response:
         _, form = await auth_post(request)
         action = form.get("action", "")
+        back = safe_back(form.get("back", ""), f"/users/{user_id}")
         async with db()() as s, s.begin():
             u = await s.get(User, user_id)
             if u is None:
@@ -350,7 +363,9 @@ def create_app(config: DashboardConfig) -> FastAPI:
                 await moderation.delete_quiz(s, quiz)
             else:
                 return redirect(f"/users/{user_id}", "invalid")
-        return redirect(f"/users/{user_id}", "done")
+        flash = {"ban": "banned", "unban": "unbanned"}.get(action, "done")
+        log.info("admin action %s on user %s", action, user_id)
+        return redirect(back, flash)
 
     # ------------------------------------------------------------ reports
     @app.get("/reports", response_class=HTMLResponse)
@@ -358,7 +373,9 @@ def create_app(config: DashboardConfig) -> FastAPI:
         sess = await auth(request)
         async with db()() as s:
             rows = await report_repo.open_grouped(s, limit=50)
-            items = [(tid, n, await report_repo.reasons_for(s, tid)) for tid, n in rows]
+            items = [
+                (tid, n, await report_repo.reasons_for(s, tid), await s.get(User, tid)) for tid, n in rows
+            ]
         return render(request, "reports.html", sess, items=items, reasons=S.REPORT_REASONS, nav="reports")
 
     # ------------------------------------------------------------ broadcast
@@ -389,6 +406,87 @@ def create_app(config: DashboardConfig) -> FastAPI:
         state["tasks"].add(task)
         task.add_done_callback(state["tasks"].discard)
         return redirect("/broadcast", "bc_started")
+
+    # ------------------------------------------------------------ quizzes, answers, revoke
+    page_size = 30
+
+    @app.get("/quizzes", response_class=HTMLResponse)
+    async def quizzes(request: Request) -> Response:
+        sess = await auth(request)
+        status = request.query_params.get("status", "")
+        if status not in ("", *S.STATUS):
+            status = ""
+        page_raw = request.query_params.get("page", "1")
+        page = max(int(page_raw), 1) if page_raw.isdigit() else 1
+        q = request.query_params.get("q", "").strip().lstrip("#")
+        if q.isdigit():
+            return redirect(f"/quizzes/{int(q)}")
+        async with db()() as s:
+            rows, total = await quiz_repo.admin_list(
+                s, status=status or None, offset=(page - 1) * page_size, limit=page_size
+            )
+        return render(
+            request,
+            "quizzes.html",
+            sess,
+            rows=rows,
+            total=total,
+            page=page,
+            pages=max((total + page_size - 1) // page_size, 1),
+            status=status,
+            nav="quizzes",
+        )
+
+    @app.get("/quizzes/{quiz_id}", response_class=HTMLResponse)
+    async def quiz_page(request: Request, quiz_id: int) -> Response:
+        sess = await auth(request)
+        async with db()() as s:
+            quiz = await s.get(Quiz, quiz_id)
+            if quiz is None:
+                return redirect("/quizzes", "invalid")
+            owner = await s.get(User, quiz.owner_id)
+            questions = await quiz_repo.get_questions(s, quiz.id)
+            attempts = await attempt_repo.for_quiz(s, quiz.id)
+        return render(
+            request,
+            "quiz.html",
+            sess,
+            quiz=quiz,
+            owner=owner,
+            questions=questions,
+            attempts=attempts,
+            nav="quizzes",
+        )
+
+    @app.post("/quizzes/{quiz_id}/action")
+    async def quiz_action(request: Request, quiz_id: int) -> Response:
+        _, form = await auth_post(request)
+        action = form.get("action", "")
+        async with db()() as s, s.begin():
+            quiz = await s.get(Quiz, quiz_id)
+            if quiz is None:
+                return redirect("/quizzes", "invalid")
+            if action == "hide":
+                await moderation.set_quiz_hidden(s, quiz, True)
+            elif action == "unhide":
+                await moderation.set_quiz_hidden(s, quiz, False)
+            elif action == "delete":
+                await moderation.delete_quiz(s, quiz)
+            else:
+                return redirect(f"/quizzes/{quiz_id}", "invalid")
+        return redirect(f"/quizzes/{quiz_id}", "done")
+
+    @app.post("/attempts/{attempt_id}/revoke")
+    async def attempt_revoke(request: Request, attempt_id: int) -> Response:
+        _, form = await auth_post(request)
+        back = safe_back(form.get("back", ""), "/quizzes")
+        async with db()() as s, s.begin():
+            attempt = await s.get(Attempt, attempt_id)
+            if attempt is None:
+                return redirect(back, "invalid")
+            await moderation.revoke_attempt(s, attempt)
+        log.info("admin revoked attempt %s", attempt_id)
+        return redirect(back, "revoked")
 
     # Template helpers
     templates.env.globals.update(

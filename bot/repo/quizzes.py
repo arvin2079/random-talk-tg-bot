@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.db.models import Question, Quiz, QuizStatus
+from bot.db.models import Question, Quiz, QuizStatus, User
 
 
 async def count_live(session: AsyncSession, owner_id: int) -> int:
@@ -72,3 +72,20 @@ async def unhide_all_of(session: AsyncSession, owner_id: int) -> None:
         .where(Quiz.owner_id == owner_id, Quiz.status == QuizStatus.HIDDEN)
         .values(status=QuizStatus.ACTIVE)
     )
+
+
+async def admin_list(
+    session: AsyncSession, *, status: str | None, offset: int, limit: int
+) -> tuple[list[tuple[Quiz, User]], int]:
+    """All quizzes with their owners, newest first (admin view). Returns (page, total)."""
+    conds = [Quiz.status == status] if status else [Quiz.status != QuizStatus.DELETED]
+    total = int((await session.execute(select(func.count()).select_from(Quiz).where(*conds))).scalar_one())
+    stmt = (
+        select(Quiz, User)
+        .join(User, User.id == Quiz.owner_id)
+        .where(*conds)
+        .order_by(Quiz.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    return [(r[0], r[1]) for r in (await session.execute(stmt)).all()], total

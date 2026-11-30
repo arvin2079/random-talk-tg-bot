@@ -34,7 +34,12 @@ def eligibility_conditions(
         # One attempt per quiz per user, forever.
         ~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id),
         # Already unlocked this owner (through any of their quizzes) → don't deal them again.
-        ~exists().where(Attempt.user_id == uid, Attempt.owner_id == Quiz.owner_id, Attempt.passed.is_(True)),
+        ~exists().where(
+            Attempt.user_id == uid,
+            Attempt.owner_id == Quiz.owner_id,
+            Attempt.passed.is_(True),
+            Attempt.revoked_at.is_(None),
+        ),
         # Blocked in either direction.
         ~exists().where(
             or_(

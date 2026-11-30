@@ -11,7 +11,12 @@ async def unlocked_by(session: AsyncSession, user_id: int, limit: int = 20) -> l
     stmt = (
         select(User, Attempt)
         .join(User, User.id == Attempt.owner_id)
-        .where(Attempt.user_id == user_id, Attempt.passed.is_(True), User.deleted_at.is_(None))
+        .where(
+            Attempt.user_id == user_id,
+            Attempt.passed.is_(True),
+            Attempt.revoked_at.is_(None),
+            User.deleted_at.is_(None),
+        )
         .order_by(desc(Attempt.created_at))
         .limit(limit)
     )
@@ -23,7 +28,12 @@ async def unlocked_me(session: AsyncSession, user_id: int, limit: int = 20) -> l
     stmt = (
         select(User, Attempt)
         .join(User, User.id == Attempt.user_id)
-        .where(Attempt.owner_id == user_id, Attempt.passed.is_(True), User.deleted_at.is_(None))
+        .where(
+            Attempt.owner_id == user_id,
+            Attempt.passed.is_(True),
+            Attempt.revoked_at.is_(None),
+            User.deleted_at.is_(None),
+        )
         .order_by(desc(Attempt.created_at))
         .limit(limit)
     )
@@ -35,6 +45,7 @@ async def are_connected(session: AsyncSession, a: int, b: int) -> bool:
     stmt = select(
         exists().where(
             Attempt.passed.is_(True),
+            Attempt.revoked_at.is_(None),
             or_(
                 and_(Attempt.user_id == a, Attempt.owner_id == b),
                 and_(Attempt.user_id == b, Attempt.owner_id == a),
@@ -49,7 +60,12 @@ async def weekly_top_unlockers(session: AsyncSession, limit: int = 10) -> list[t
     stmt = (
         select(Attempt.user_id, func.count().label("n"))
         .join(User, User.id == Attempt.user_id)
-        .where(Attempt.passed.is_(True), Attempt.created_at > since, User.deleted_at.is_(None))
+        .where(
+            Attempt.passed.is_(True),
+            Attempt.revoked_at.is_(None),
+            Attempt.created_at > since,
+            User.deleted_at.is_(None),
+        )
         .group_by(Attempt.user_id)
         .order_by(desc("n"))
         .limit(limit)
@@ -70,3 +86,20 @@ async def top_points(session: AsyncSession, limit: int = 10) -> list[tuple[int, 
 async def user_rank(session: AsyncSession, points: int) -> int:
     stmt = select(func.count()).select_from(User).where(User.points > points, User.deleted_at.is_(None))
     return int((await session.execute(stmt)).scalar_one()) + 1
+
+
+async def for_quiz(session: AsyncSession, quiz_id: int) -> list[tuple[Attempt, User]]:
+    """All attempts on a quiz with the answering user (admin view)."""
+    stmt = (
+        select(Attempt, User)
+        .join(User, User.id == Attempt.user_id)
+        .where(Attempt.quiz_id == quiz_id)
+        .order_by(desc(Attempt.created_at))
+    )
+    return [(r[0], r[1]) for r in (await session.execute(stmt)).all()]
+
+
+async def by_user(session: AsyncSession, user_id: int, limit: int = 100) -> list[Attempt]:
+    """Quizzes this user answered (admin view)."""
+    stmt = select(Attempt).where(Attempt.user_id == user_id).order_by(desc(Attempt.created_at)).limit(limit)
+    return list((await session.execute(stmt)).scalars().all())
