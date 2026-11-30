@@ -78,6 +78,34 @@ async def on_answer(message: Message, state: FSMContext, rs: RuntimeSettings) ->
     await message.answer(S.CREATE_ASK_NEXT.format(n=fa(len(items))), reply_markup=create_next_kb())
 
 
+def _preview_text(items: list[list[str]], k: int) -> str:
+    rows = "\n".join(
+        S.PREVIEW_ITEM.format(i=fa(i), q=escape(q), a=escape(a)) for i, (q, a) in enumerate(items, start=1)
+    )
+    return S.CREATE_PREVIEW.format(items=rows, k=fa(k), n=fa(len(items)))
+
+
+async def resume_create(message: Message, state: FSMContext, rs: RuntimeSettings) -> None:
+    """«▶️ ادامه» after a menu tap mid-creation: repeat the prompt of the current step."""
+    current = await state.get_state()
+    data = await state.get_data()
+    items: list[list[str]] = data.get("items", [])
+    if current == CreateQuiz.question.state:
+        if items:
+            await message.answer(S.CREATE_RESUME.format(n=fa(len(items) + 1)), reply_markup=create_next_kb())
+        else:
+            max_q = await rs.get_int("max_questions")
+            await message.answer(S.CREATE_INTRO.format(max=fa(max_q)), reply_markup=create_cancel_kb())
+    elif current == CreateQuiz.answer.state:
+        await message.answer(
+            S.CREATE_ASK_ANSWER.format(n=fa(len(items) + 1)), reply_markup=create_cancel_kb()
+        )
+    elif current == CreateQuiz.min_correct.state:
+        await _ask_k(message, state, len(items))
+    elif current == CreateQuiz.preview.state:
+        await message.answer(_preview_text(items, int(data.get("k", 1))), reply_markup=preview_kb())
+
+
 async def _ask_k(message: Message, state: FSMContext, n: int) -> None:
     await state.set_state(CreateQuiz.min_correct)
     await message.answer(S.CREATE_ASK_K.format(n=fa(n)), reply_markup=k_kb(n))
@@ -102,12 +130,7 @@ async def on_k(cb: CallbackQuery, callback_data: CreateCb, state: FSMContext) ->
         return
     await state.update_data(k=k)
     await state.set_state(CreateQuiz.preview)
-    rows = "\n".join(
-        S.PREVIEW_ITEM.format(i=fa(i), q=escape(q), a=escape(a)) for i, (q, a) in enumerate(items, start=1)
-    )
-    await cb.message.edit_text(
-        S.CREATE_PREVIEW.format(items=rows, k=fa(k), n=fa(len(items))), reply_markup=preview_kb()
-    )
+    await cb.message.edit_text(_preview_text(items, k), reply_markup=preview_kb())
 
 
 @router.callback_query(CreateQuiz.preview, CreateCb.filter(F.action == "publish"))
@@ -140,9 +163,9 @@ async def on_cancel(cb: CallbackQuery, state: FSMContext) -> None:
     current = await state.get_state()
     if current and current.startswith("CreateQuiz:"):
         await state.clear()
-    await cb.answer(S.CANCELLED)
+    await cb.answer()
     if isinstance(cb.message, Message):
-        await cb.message.edit_reply_markup(reply_markup=None)
+        await cb.message.edit_text(S.CREATE_CANCELLED)
 
 
 @router.callback_query(CreateCb.filter())

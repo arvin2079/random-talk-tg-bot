@@ -1,8 +1,16 @@
-"""Main-menu buttons. Registered before state routers so menu taps always win over in-progress flows."""
+"""Main menu (reply keyboard) and the «👤 من» hub.
 
+The reply keyboard has only the main actions; everything else lives in the hub, one message that is
+edited in place as the user moves between sections. Registered before the state routers so menu taps
+always win over in-progress flows; leaving a flow that would lose work asks for confirmation first.
+"""
+
+import contextlib
 from collections.abc import Sequence
+from html import escape
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -12,31 +20,61 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import provinces
 from bot import strings_fa as S
 from bot.db.models import Attempt, User
-from bot.handlers.play import daily_limit, deal, show_bookmarks, show_history
-from bot.handlers.quiz_create import begin_create
+from bot.handlers.play import daily_limit, deal, resume_play, show_bookmarks, show_history
+from bot.handlers.quiz_create import begin_create, resume_create
 from bot.handlers.quiz_mine import show_list
-from bot.keyboards.callbacks import ProfileCb, UnlockCb
-from bot.keyboards.main import main_menu, profile_incomplete, profile_kb, province_kb
+from bot.keyboards.callbacks import FlowCb, HubCb, PlayCb, ProfileCb, UnlockCb
+from bot.keyboards.main import (
+    hub_kb,
+    leave_kb,
+    main_menu,
+    profile_incomplete,
+    profile_kb,
+    province_kb,
+    with_home,
+)
 from bot.keyboards.quiz import share_kb
 from bot.repo import attempts as attempt_repo
+from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import count_referrals
+from bot.services import panel
 from bot.services.limits import Limits
 from bot.views import contact, fa, short
 
 router = Router(name="menu")
 
-MENU_BUTTONS = {
-    S.BTN_PLAY,
-    S.BTN_CREATE,
-    S.BTN_MINE,
-    S.BTN_UNLOCKS,
-    S.BTN_PROFILE,
-    S.BTN_INVITE,
-    S.BTN_BOOKMARKS,
-    S.BTN_HISTORY,
-    S.BTN_COMPLETE_PROFILE,
+ACTIONS = {
+    S.BTN_PLAY: "play",
+    S.BTN_CREATE: "create",
+    S.BTN_ME: "hub",
+    S.BTN_HELP: "help",
+    S.BTN_COMPLETE_PROFILE: "complete",
+    # Old 8-button menu (still on some users' screens): open the same section.
+    S.BTN_MINE: "mine",
+    S.BTN_UNLOCKS: "unlocks",
+    S.BTN_PROFILE: "profile",
+    S.BTN_INVITE: "invite",
+    S.BTN_BOOKMARKS: "saved",
+    S.BTN_HISTORY: "history",
 }
+MENU_BUTTONS = set(ACTIONS)
+SECTIONS = ("mine", "unlocks", "saved", "history", "profile", "invite")
+
+
+# ---------------------------------------------------------------- leaving a flow
+async def _leave_warning(state: FSMContext) -> str | None:
+    """A warning if leaving the current flow would throw away the user's work, else None."""
+    current = await state.get_state()
+    if not current:
+        return None
+    if current.startswith("Play:"):
+        return S.LEAVE_PLAY
+    if current.startswith("CreateQuiz:"):
+        data = await state.get_data()
+        if data.get("items") or data.get("pending_q"):
+            return S.LEAVE_CREATE
+    return None
 
 
 async def _leave_flow(state: FSMContext) -> None:
@@ -45,8 +83,19 @@ async def _leave_flow(state: FSMContext) -> None:
         await state.clear()
 
 
-@router.message(F.text == S.BTN_PLAY)
-async def menu_play(
+async def _guard(message: Message, state: FSMContext, action: str) -> bool:
+    """True = go ahead. Otherwise asks «continue or leave?» and remembers where the user wanted to go."""
+    warning = await _leave_warning(state)
+    if warning is None:
+        await _leave_flow(state)
+        return True
+    await state.update_data(leave_to=action)
+    await message.answer(warning, reply_markup=leave_kb())
+    return False
+
+
+@router.message(F.text.in_(ACTIONS))
+async def on_menu(
     message: Message,
     state: FSMContext,
     user: User,
@@ -54,40 +103,182 @@ async def menu_play(
     rs: RuntimeSettings,
     limits: Limits,
     redis: Redis,
+    bot: Bot,
 ) -> None:
-    await _leave_flow(state)
-    await deal(message, user, session, rs, limits, redis=redis, fresh=True)  # new random line
+    action = ACTIONS[message.text or ""]
+    if not await _guard(message, state, action):
+        return
+    if message.text in S.LEGACY_MENU:
+        await message.answer(S.MENU_UPDATED, reply_markup=main_menu(user))
+    await go(action, message, state, user, session, rs, limits, redis, bot)
 
 
-@router.message(F.text == S.BTN_CREATE)
-async def menu_create(
-    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+@router.callback_query(FlowCb.filter(F.action == "stay"))
+async def cb_stay(cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings) -> None:
+    await cb.answer()
+    if not isinstance(cb.message, Message):
+        return
+    await _delete(cb.message)
+    current = await state.get_state() or ""
+    if current.startswith("Play:"):
+        await resume_play(cb.message, state)
+    elif current.startswith("CreateQuiz:"):
+        await resume_create(cb.message, state, rs)
+
+
+@router.callback_query(FlowCb.filter(F.action == "leave"))
+async def cb_leave(
+    cb: CallbackQuery,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+    bot: Bot,
 ) -> None:
+    action = str((await state.get_data()).get("leave_to") or "hub")
     await _leave_flow(state)
-    await begin_create(message, state, user, session, rs)
+    await cb.answer()
+    if not isinstance(cb.message, Message):
+        return
+    await _delete(cb.message)
+    if action in ACTIONS.values():
+        await go(action, cb.message, state, user, session, rs, limits, redis, bot)
 
 
-@router.message(F.text == S.BTN_MINE)
-async def menu_mine(message: Message, state: FSMContext, user: User, session: AsyncSession) -> None:
-    await _leave_flow(state)
-    await show_list(message, user, session)
+async def _delete(message: Message) -> None:
+    with contextlib.suppress(TelegramBadRequest):
+        await message.delete()
 
 
-@router.message(F.text == S.BTN_UNLOCKS)
-async def menu_unlocks(message: Message, state: FSMContext, user: User, session: AsyncSession) -> None:
-    await _leave_flow(state)
-    await show_unlocks(message, user, session)
+# ---------------------------------------------------------------- actions
+async def go(
+    action: str,
+    message: Message,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+    bot: Bot,
+) -> None:
+    """Open a main-menu destination as a new message (it becomes the live screen)."""
+    sent: Message | None = None
+    if action == "play":
+        sent = await deal(message, user, session, rs, limits, redis=redis, fresh=True)  # new random line
+    elif action == "create":
+        await begin_create(message, state, user, session, rs)
+    elif action == "help":
+        await message.answer(S.HELP)
+    elif action == "complete":
+        await _complete_profile(message, state, user)
+    elif action == "hub":
+        sent = await message.answer(await hub_text(user, session, rs, limits), reply_markup=hub_kb())
+    elif action in SECTIONS:
+        sent = await show_section(action, message, user, session, rs, limits, bot, edit=False)
+    await panel.replace(redis, user.id, sent)
 
 
-async def show_unlocks(target: Message, user: User, session: AsyncSession, *, edit: bool = False) -> None:
+async def hub_text(user: User, session: AsyncSession, rs: RuntimeSettings, limits: Limits) -> str:
+    limit = await daily_limit(user, rs)
+    used = await limits.used("attempt", user.id)
+    conns = len(await attempt_repo.unlocked_by(session, user.id)) + len(
+        await attempt_repo.unlocked_me(session, user.id)
+    )
+    return S.HUB.format(
+        name=escape(user.display_name or user.first_name or S.HUB_DEFAULT_NAME),
+        left=fa(max(limit - used, 0)),
+        limit=fa(limit),
+        quizzes=fa(len(await quiz_repo.list_owned(session, user.id))),
+        conns=fa(conns),
+    )
+
+
+async def show_section(
+    action: str,
+    target: Message,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    bot: Bot,
+    *,
+    edit: bool,
+) -> Message | None:
+    if action == "mine":
+        return await show_list(target, user, session, edit=edit)
+    if action == "unlocks":
+        return await show_unlocks(target, user, session, edit=edit)
+    if action == "saved":
+        return await show_bookmarks(target, user, session, rs, edit=edit)
+    if action == "history":
+        return await show_history(target, user, session, rs, edit=edit)
+    if action == "profile":
+        text, markup = await profile_text(user, session, rs, limits), profile_kb()
+    else:  # invite
+        text = S.INVITE.format(
+            cap=fa(await rs.get_int("referral_bonus_cap")),
+            refs=fa(await count_referrals(session, user.id)),
+        )
+        markup = with_home(None, extra=[(S.BTN_INVITE_SEND, HubCb(action="invsend"))])
+    if edit:
+        await target.edit_text(text, reply_markup=markup)
+        return None
+    return await target.answer(text, reply_markup=markup)
+
+
+@router.callback_query(HubCb.filter())
+async def cb_hub(
+    cb: CallbackQuery,
+    callback_data: HubCb,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+    bot: Bot,
+) -> None:
+    """Hub navigation edits the same message; only real actions send new ones."""
+    await cb.answer()
+    msg = cb.message
+    if not isinstance(msg, Message):
+        return
+    action = callback_data.action
+    try:
+        if action == "home":
+            await msg.edit_text(await hub_text(user, session, rs, limits), reply_markup=hub_kb())
+        elif action in SECTIONS:
+            await show_section(action, msg, user, session, rs, limits, bot, edit=True)
+        elif action == "invsend":
+            me = await bot.me()
+            link = f"https://t.me/{me.username}?start=ref_{user.id}"
+            # A separate, forwardable message with a plain (tappable) link.
+            await msg.answer(
+                S.INVITE_POST.format(link=link),
+                reply_markup=share_kb(link, S.INVITE_POST.format(link="").strip()),
+                disable_web_page_preview=True,
+            )
+        elif action == "create" and await _guard(msg, state, "create"):
+            await begin_create(msg, state, user, session, rs)
+    except TelegramBadRequest:
+        pass  # «message is not modified» (e.g. a double tap)
+
+
+# ---------------------------------------------------------------- connections
+async def show_unlocks(
+    target: Message, user: User, session: AsyncSession, *, edit: bool = False
+) -> Message | None:
     by_me = await attempt_repo.unlocked_by(session, user.id)
     of_me = await attempt_repo.unlocked_me(session, user.id)
     if not by_me and not of_me:
+        text, markup = S.UNLOCKS_EMPTY, with_home(None, extra=[(S.BTN_GO_PLAY, PlayCb(action="next"))])
         if edit:
-            await target.edit_text(S.UNLOCKS_EMPTY)
-        else:
-            await target.answer(S.UNLOCKS_EMPTY)
-        return
+            await target.edit_text(text, reply_markup=markup)
+            return None
+        return await target.answer(text, reply_markup=markup)
 
     numbered: list[int] = []  # attempt ids, in display order
 
@@ -119,10 +310,11 @@ async def show_unlocks(target: Message, user: User, session: AsyncSession, *, ed
         )
     kb.adjust(4)
     text = "\n\n".join(parts)
+    markup = with_home(kb.as_markup())
     if edit:
-        await target.edit_text(text, reply_markup=kb.as_markup(), disable_web_page_preview=True)
-    else:
-        await target.answer(text, reply_markup=kb.as_markup(), disable_web_page_preview=True)
+        await target.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+        return None
+    return await target.answer(text, reply_markup=markup, disable_web_page_preview=True)
 
 
 @router.callback_query(UnlockCb.filter(F.action == "hide"))
@@ -139,10 +331,9 @@ async def cb_hide_unlock(
         await show_unlocks(cb.message, user, session, edit=True)
 
 
-@router.message(F.text == S.BTN_COMPLETE_PROFILE)
-async def menu_complete_profile(message: Message, state: FSMContext, user: User) -> None:
+# ---------------------------------------------------------------- profile
+async def _complete_profile(message: Message, state: FSMContext, user: User) -> None:
     """Optional info for users who signed up before it existed; never forced."""
-    await _leave_flow(state)
     if not profile_incomplete(user):
         await message.answer(S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user))
         return
@@ -160,19 +351,6 @@ async def menu_complete_profile(message: Message, state: FSMContext, user: User)
     await ask_name(message, state, complete=True)
 
 
-@router.message(F.text == S.BTN_PROFILE)
-async def menu_profile(
-    message: Message,
-    state: FSMContext,
-    user: User,
-    session: AsyncSession,
-    rs: RuntimeSettings,
-    limits: Limits,
-) -> None:
-    await _leave_flow(state)
-    await message.answer(await profile_text(user, session, rs, limits), reply_markup=profile_kb())
-
-
 def provinces_label(codes: object) -> str:
     selected = provinces.clean_selection(codes)
     if not selected:
@@ -181,8 +359,6 @@ def provinces_label(codes: object) -> str:
 
 
 async def profile_text(user: User, session: AsyncSession, rs: RuntimeSettings, limits: Limits) -> str:
-    from html import escape
-
     limit = await daily_limit(user, rs)
     used = await limits.used("attempt", user.id)
     return S.PROFILE.format(
@@ -198,43 +374,7 @@ async def profile_text(user: User, session: AsyncSession, rs: RuntimeSettings, l
     )
 
 
-@router.message(F.text == S.BTN_INVITE)
-async def menu_invite(
-    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings, bot: Bot
-) -> None:
-    await _leave_flow(state)
-    me = await bot.me()
-    link = f"https://t.me/{me.username}?start=ref_{user.id}"
-    await message.answer(
-        S.INVITE.format(
-            cap=fa(await rs.get_int("referral_bonus_cap")),
-            refs=fa(await count_referrals(session, user.id)),
-        )
-    )
-    # A separate, forwardable message with a plain (tappable) link.
-    await message.answer(
-        S.INVITE_POST.format(link=link),
-        reply_markup=share_kb(link, S.INVITE_POST.format(link="").strip()),
-        disable_web_page_preview=True,
-    )
-
-
-@router.message(F.text == S.BTN_BOOKMARKS)
-async def menu_bookmarks(
-    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
-) -> None:
-    await _leave_flow(state)
-    await show_bookmarks(message, user, session, rs)
-
-
-@router.message(F.text == S.BTN_HISTORY)
-async def menu_history(
-    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
-) -> None:
-    await _leave_flow(state)
-    await show_history(message, user, session, rs)
-
-
+# ---------------------------------------------------------------- fallback
 fallback_router = Router(name="fallback")  # must be included LAST
 
 

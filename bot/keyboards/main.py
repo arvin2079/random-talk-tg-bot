@@ -1,11 +1,12 @@
 from collections.abc import Callable
 
+from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 from bot import strings_fa as S
 from bot.db.models import RequiredChat, User
-from bot.keyboards.callbacks import JOIN_CHECK, OnboardCb, PeerCb, ProfileCb
+from bot.keyboards.callbacks import JOIN_CHECK, FlowCb, HubCb, OnboardCb, PeerCb, ProfileCb
 from bot.provinces import PROVINCES
 
 
@@ -21,21 +22,60 @@ def skip_kb(cb: OnboardCb | ProfileCb) -> InlineKeyboardMarkup:
 
 
 def main_menu(user: User | None = None) -> ReplyKeyboardMarkup:
-    """The persistent menu; shows «complete profile» on top while optional info is missing."""
+    """The persistent menu: the two main actions + the «👤 من» hub; «complete profile» on top while
+    optional info is missing."""
     b = ReplyKeyboardBuilder()
     incomplete = profile_incomplete(user)
     if incomplete:
         b.button(text=S.BTN_COMPLETE_PROFILE)
     b.button(text=S.BTN_PLAY)
     b.button(text=S.BTN_CREATE)
-    b.button(text=S.BTN_MINE)
-    b.button(text=S.BTN_UNLOCKS)
-    b.button(text=S.BTN_PROFILE)
-    b.button(text=S.BTN_INVITE)
-    b.button(text=S.BTN_BOOKMARKS)
-    b.button(text=S.BTN_HISTORY)
-    b.adjust(*((1,) if incomplete else ()), 1, 2, 2, 2, 1)
+    b.button(text=S.BTN_ME)
+    b.button(text=S.BTN_HELP)
+    b.adjust(*((1,) if incomplete else ()), 2, 2)
     return b.as_markup(resize_keyboard=True, is_persistent=True)
+
+
+def hub_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for text, action in (
+        (S.BTN_MINE, "mine"),
+        (S.BTN_UNLOCKS, "unlocks"),
+        (S.BTN_BOOKMARKS, "saved"),
+        (S.BTN_HISTORY, "history"),
+        (S.BTN_HUB_PROFILE, "profile"),
+        (S.BTN_INVITE, "invite"),
+    ):
+        b.button(text=text, callback_data=HubCb(action=action))
+    b.adjust(2)
+    return b.as_markup()
+
+
+def with_home(
+    markup: InlineKeyboardMarkup | None, *, extra: list[tuple[str, CallbackData]] | None = None
+) -> InlineKeyboardMarkup:
+    """Append optional action buttons and a «🔙 بازگشت» row that returns to the hub."""
+    rows = [list(r) for r in markup.inline_keyboard] if markup else []
+    b = InlineKeyboardBuilder()
+    for text, cb in extra or []:
+        b.button(text=text, callback_data=cb)
+    b.button(text=S.BTN_BACK, callback_data=HubCb(action="home"))
+    b.adjust(*([len(extra)] if extra else []), 1)
+    return InlineKeyboardMarkup(inline_keyboard=rows + b.as_markup().inline_keyboard)
+
+
+def leave_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_STAY, callback_data=FlowCb(action="stay"))
+    b.button(text=S.BTN_LEAVE, callback_data=FlowCb(action="leave"))
+    return b.as_markup()
+
+
+def cancel_kb(cb: CallbackData) -> InlineKeyboardMarkup:
+    """A text prompt's way out: «❌ انصراف» back to where the user came from."""
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_CANCEL, callback_data=cb)
+    return b.as_markup()
 
 
 def join_gate(chats: list[RequiredChat]) -> InlineKeyboardMarkup:
@@ -87,7 +127,8 @@ def profile_kb() -> InlineKeyboardMarkup:
     b.button(text=S.BTN_EDIT_PREF, callback_data=ProfileCb(action="pref"))
     b.button(text=S.BTN_EDIT_SEE_PROVINCES, callback_data=ProfileCb(action="seeprov"))
     b.button(text=S.BTN_DELETE_ACCOUNT, callback_data=ProfileCb(action="delete"))
-    b.adjust(2, 2, 2)
+    b.button(text=S.BTN_BACK, callback_data=HubCb(action="home"))
+    b.adjust(2, 2, 2, 1)
     return b.as_markup()
 
 

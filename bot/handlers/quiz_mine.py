@@ -7,7 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
 from bot.db.models import Question, Quiz, QuizStatus, User
-from bot.keyboards.callbacks import MyQuizCb
+from bot.keyboards.callbacks import HubCb, MyQuizCb
+from bot.keyboards.main import cancel_kb, with_home
 from bot.keyboards.quiz import (
     choose_question_kb,
     confirm_delete_kb,
@@ -18,6 +19,7 @@ from bot.keyboards.quiz import (
 )
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
+from bot.services import panel
 from bot.services.text import validate_text
 from bot.states import EditQuiz
 from bot.views import fa, text_error
@@ -25,16 +27,18 @@ from bot.views import fa, text_error
 router = Router(name="quiz_mine")
 
 
-async def show_list(message: Message, user: User, session: AsyncSession, *, edit: bool = False) -> None:
+async def show_list(
+    message: Message, user: User, session: AsyncSession, *, edit: bool = False
+) -> Message | None:
     quizzes = await quiz_repo.list_owned(session, user.id)
     if not quizzes:
-        text, markup = S.MINE_EMPTY, None
+        text, markup = S.MINE_EMPTY, with_home(None, extra=[(S.BTN_GO_CREATE, HubCb(action="create"))])
     else:
-        text, markup = S.MINE_TITLE, my_quizzes_kb(quizzes)
+        text, markup = S.MINE_TITLE, with_home(my_quizzes_kb(quizzes))
     if edit:
         await message.edit_text(text, reply_markup=markup)
-    else:
-        await message.answer(text, reply_markup=markup)
+        return None
+    return await message.answer(text, reply_markup=markup)
 
 
 async def _detail_text(session: AsyncSession, quiz: Quiz) -> str:
@@ -74,6 +78,8 @@ async def cb_quiz_action(
         return
     action = callback_data.action
     msg = cb.message
+    if (await state.get_state() or "").startswith("EditQuiz:"):
+        await state.clear()  # any other action (incl. «❌ انصراف» = view) ends a pending answer edit
 
     if action == "pause" and quiz.status == QuizStatus.ACTIVE:
         quiz.status = QuizStatus.PAUSED
@@ -128,9 +134,12 @@ async def cb_quiz_action(
             await cb.answer(S.NOT_FOUND, show_alert=True)
             return
         await state.set_state(EditQuiz.answer)
-        await state.update_data(quiz_id=quiz.id, question_id=question.id)
+        await state.update_data(quiz_id=quiz.id, question_id=question.id, prompt_id=msg.message_id)
         await cb.answer()
-        await msg.answer(S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text)))
+        await msg.edit_text(
+            S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text)),
+            reply_markup=cancel_kb(MyQuizCb(action="view", quiz_id=quiz.id)),
+        )
         return
 
     await cb.answer()
@@ -159,5 +168,9 @@ async def on_new_answer(
         return
     question.answer = answer
     await session.flush()
-    await message.answer(S.ANSWER_UPDATED)
-    await message.answer(await _detail_text(session, quiz), reply_markup=quiz_detail_kb(quiz))
+    prompt_id = data.get("prompt_id")
+    if isinstance(prompt_id, int) and message.bot is not None:
+        await panel.strip_buttons(message.bot, message.chat.id, prompt_id)
+    await message.answer(
+        f"{S.ANSWER_UPDATED}\n\n" + await _detail_text(session, quiz), reply_markup=quiz_detail_kb(quiz)
+    )

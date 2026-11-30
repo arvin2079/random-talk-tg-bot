@@ -41,3 +41,15 @@ class PeerCb(CallbackData, prefix="pr"):
 class ProfileCb(CallbackData, prefix="pf"):
     action: str  # bio | name | nameskip | pref | setpref | prov | setprov | cprov | seeprov | delete | delok | back
     value: str = ""
+
+
+class HubCb(CallbackData, prefix="hb"):
+    """The «👤 من» hub: one message, edited in place as the user moves between sections."""
+
+    action: str  # home | mine | unlocks | saved | history | profile | invite | invsend | create | help
+
+
+class FlowCb(CallbackData, prefix="fl"):
+    """Answer to «you're in the middle of something, leave?»."""
+
+    action: str  # stay | leave

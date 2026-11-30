@@ -1,7 +1,9 @@
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
@@ -9,6 +11,7 @@ from bot.db.models import NAME_MAX_LEN, SeePref, User
 from bot.handlers.menu import profile_text, provinces_label
 from bot.keyboards.callbacks import ProfileCb
 from bot.keyboards.main import (
+    cancel_kb,
     confirm_delete_account_kb,
     main_menu,
     pref_kb,
@@ -20,6 +23,7 @@ from bot.keyboards.main import (
 from bot.provinces import PROVINCES, clean_selection
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import delete_account
+from bot.services import panel
 from bot.services.limits import Limits
 from bot.services.text import validate_name, validate_text
 from bot.states import ProfileEdit
@@ -28,17 +32,53 @@ from bot.views import fa, text_error
 router = Router(name="profile")
 
 
-@router.callback_query(ProfileCb.filter(F.action == "bio"))
-async def cb_bio(cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings) -> None:
-    await state.set_state(ProfileEdit.bio)
+# ---------------------------------------------------------------- text edits (message for others, name)
+# The profile message itself turns into the prompt (with «❌ انصراف» back to the profile); after a valid
+# answer the prompt loses its buttons and a fresh profile is sent with a confirmation on top.
+async def _prompt_in_place(cb: CallbackQuery, state: FSMContext, new_state: State, text: str) -> None:
+    await state.set_state(new_state)
     await cb.answer()
     if isinstance(cb.message, Message):
-        lo, hi = await rs.get_int("bio_min_len"), await rs.get_int("bio_max_len")
-        await cb.message.answer(S.ASK_BIO_EDIT.format(min=fa(lo), max=fa(hi)))
+        await state.update_data(prompt_id=cb.message.message_id, complete=False)
+        await cb.message.edit_text(text, reply_markup=cancel_kb(ProfileCb(action="back")))
+
+
+async def _done_show_profile(
+    message: Message,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+    note: str,
+) -> None:
+    prompt_id = (await state.get_data()).get("prompt_id")
+    await state.clear()
+    if isinstance(prompt_id, int) and message.bot is not None:
+        await panel.strip_buttons(message.bot, message.chat.id, prompt_id)
+    sent = await message.answer(
+        f"{note}\n\n" + await profile_text(user, session, rs, limits), reply_markup=profile_kb()
+    )
+    await panel.replace(redis, user.id, sent)
+
+
+@router.callback_query(ProfileCb.filter(F.action == "bio"))
+async def cb_bio(cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings) -> None:
+    lo, hi = await rs.get_int("bio_min_len"), await rs.get_int("bio_max_len")
+    await _prompt_in_place(cb, state, ProfileEdit.bio, S.ASK_BIO_EDIT.format(min=fa(lo), max=fa(hi)))
 
 
 @router.message(ProfileEdit.bio)
-async def on_bio(message: Message, state: FSMContext, user: User, rs: RuntimeSettings) -> None:
+async def on_bio(
+    message: Message,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+) -> None:
     lo, hi = await rs.get_int("bio_min_len"), await rs.get_int("bio_max_len")
     if not message.text:
         await message.answer(S.SEND_TEXT_ONLY)
@@ -48,39 +88,45 @@ async def on_bio(message: Message, state: FSMContext, user: User, rs: RuntimeSet
         await message.answer(text_error(err, min_len=lo, max_len=hi))
         return
     user.bio = bio
-    await state.clear()
-    await message.answer(S.BIO_UPDATED)
+    await _done_show_profile(message, state, user, session, rs, limits, redis, S.BIO_UPDATED)
 
 
-# ---------------------------------------------------------------- optional display name
-async def ask_name(target: Message, state: FSMContext, *, complete: bool) -> None:
-    """`complete` = asked from the «complete profile» button (offers a skip, ends with the new menu)."""
+async def ask_name(target: Message, state: FSMContext, *, complete: bool = True) -> None:
+    """The name step of «✨ تکمیل پروفایل» (offers a skip, ends with the new menu)."""
     await state.set_state(ProfileEdit.name)
-    await state.update_data(complete=complete)
-    if complete:
-        await target.answer(
-            S.COMPLETE_PROFILE_NAME.format(max=fa(NAME_MAX_LEN)),
-            reply_markup=skip_kb(ProfileCb(action="nameskip")),
-        )
-    else:
-        await target.answer(S.ASK_NAME_EDIT.format(max=fa(NAME_MAX_LEN)))
+    await state.update_data(complete=True, prompt_id=None)
+    await target.answer(
+        S.COMPLETE_PROFILE_NAME.format(max=fa(NAME_MAX_LEN)),
+        reply_markup=skip_kb(ProfileCb(action="nameskip")),
+    )
 
 
 @router.callback_query(ProfileCb.filter(F.action == "name"))
 async def cb_name(cb: CallbackQuery, state: FSMContext) -> None:
-    await cb.answer()
-    if isinstance(cb.message, Message):
-        await ask_name(cb.message, state, complete=False)
+    await _prompt_in_place(cb, state, ProfileEdit.name, S.ASK_NAME_EDIT.format(max=fa(NAME_MAX_LEN)))
 
 
 @router.message(ProfileEdit.name)
-async def on_name(message: Message, state: FSMContext, user: User) -> None:
+async def on_name(
+    message: Message,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+) -> None:
     name, err = validate_name(message.text, max_len=NAME_MAX_LEN)
     if err:
         await message.answer(text_error(err, max_len=NAME_MAX_LEN))
         return
     was_incomplete = profile_incomplete(user)
     user.display_name = name
+    if not (await state.get_data()).get("complete"):
+        await _done_show_profile(message, state, user, session, rs, limits, redis, S.NAME_UPDATED)
+        if was_incomplete and not profile_incomplete(user):
+            await message.answer(S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user))  # drops the button
+        return
     await state.clear()
     if was_incomplete and not profile_incomplete(user):
         await message.answer(S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user))  # drops the button
@@ -123,8 +169,16 @@ async def cb_setpref(
 
 @router.callback_query(ProfileCb.filter(F.action == "back"))
 async def cb_back(
-    cb: CallbackQuery, user: User, session: AsyncSession, rs: RuntimeSettings, limits: Limits
+    cb: CallbackQuery,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
 ) -> None:
+    """Back to the profile view; also «❌ انصراف» of a text prompt (ends that edit)."""
+    if (await state.get_state() or "").startswith("ProfileEdit:"):
+        await state.clear()
     await cb.answer()
     if isinstance(cb.message, Message):
         await cb.message.edit_text(await profile_text(user, session, rs, limits), reply_markup=profile_kb())

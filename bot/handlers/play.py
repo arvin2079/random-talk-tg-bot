@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import strings_fa as S
 from bot.db.models import Attempt, Bookmark, Quiz, SeePref, Skip, User
 from bot.keyboards.callbacks import PlayCb, ProfileCb
-from bot.keyboards.main import peer_kb
+from bot.keyboards.main import peer_kb, with_home
 from bot.keyboards.quiz import (
     bookmarks_kb,
     history_kb,
@@ -161,7 +161,7 @@ async def deal(
     redis: Redis | None = None,
     fresh: bool = False,
     current: int = 0,
-) -> None:
+) -> Message | None:
     """Show the next quiz of the user's line: one already in the line (after going back), else a new
     random one that matches their filters. `fresh` starts a new line (a tap on «🎲 حل کوییز»)."""
     limit = await daily_limit(user, rs)
@@ -197,8 +197,8 @@ async def deal(
     text, markup = card
     if edit:
         await target.edit_text(text, reply_markup=markup)
-    else:
-        await target.answer(text, reply_markup=markup)
+        return None
+    return await target.answer(text, reply_markup=markup)
 
 
 @router.callback_query(PlayCb.filter(F.action == "next"))
@@ -312,7 +312,7 @@ async def cb_save(
 
 async def show_bookmarks(
     target: Message, user: User, session: AsyncSession, rs: RuntimeSettings, *, edit: bool = False
-) -> None:
+) -> Message | None:
     rows = await bookmarked_quizzes(session, user, max_attempts=await max_attempts(rs))
     # Drop saved quizzes that are no longer answerable (deleted, paused, owner banned/blocked…).
     keep = [q.id for q, _ in rows]
@@ -326,7 +326,7 @@ async def show_bookmarks(
         .values(removed_at=datetime.now(UTC))
     )
     if not rows:
-        text, markup = S.BOOKMARKS_EMPTY, None
+        text, markup = S.BOOKMARKS_EMPTY, with_home(None, extra=[(S.BTN_GO_PLAY, PlayCb(action="next"))])
     else:
         labels = [
             (
@@ -339,11 +339,11 @@ async def show_bookmarks(
             )
             for q, o in rows
         ]
-        text, markup = S.BOOKMARKS_TITLE.format(n=fa(len(rows))), bookmarks_kb(labels)
+        text, markup = S.BOOKMARKS_TITLE.format(n=fa(len(rows))), with_home(bookmarks_kb(labels))
     if edit:
         await target.edit_text(text, reply_markup=markup)
-    else:
-        await target.answer(text, reply_markup=markup)
+        return None
+    return await target.answer(text, reply_markup=markup)
 
 
 @router.callback_query(PlayCb.filter(F.action == "saved"))
@@ -398,11 +398,11 @@ async def cb_unsave(
 
 async def show_history(
     target: Message, user: User, session: AsyncSession, rs: RuntimeSettings, *, edit: bool = False
-) -> None:
+) -> Message | None:
     max_att = await max_attempts(rs)
     rows = await history(session, user, max_attempts=max_att)
     if not rows:
-        text, markup = S.HISTORY_EMPTY, None
+        text, markup = S.HISTORY_EMPTY, with_home(None, extra=[(S.BTN_GO_PLAY, PlayCb(action="next"))])
     else:
         lines = [S.HISTORY_TITLE, ""]
         for r in rows:
@@ -423,11 +423,11 @@ async def show_history(
         retry_ids = [r.quiz.id for r in rows if r.can_retry]
         if retry_ids:
             lines.append(S.HISTORY_HINT)
-        text, markup = "\n".join(lines), history_kb(retry_ids)
+        text, markup = "\n".join(lines), with_home(history_kb(retry_ids))
     if edit:
         await target.edit_text(text, reply_markup=markup)
-    else:
-        await target.answer(text, reply_markup=markup)
+        return None
+    return await target.answer(text, reply_markup=markup)
 
 
 @router.callback_query(PlayCb.filter(F.action == "history"))
@@ -602,6 +602,21 @@ async def on_answer(
     await finish_attempt(message, state, user, session, rs, limits, judge, bot)
 
 
+async def resume_play(message: Message, state: FSMContext) -> None:
+    """«▶️ ادامه» after a menu tap mid-quiz: show the current question again (or the retry prompt)."""
+    if await state.get_state() == Play.review.state:
+        await message.answer(S.JUDGE_DOWN, reply_markup=play_retry_kb())
+        return
+    data = await state.get_data()
+    texts: list[str] = data.get("texts", [])
+    i = len(data.get("answers", []))
+    if i < len(texts):
+        await message.answer(
+            S.QUESTION_N.format(i=fa(i + 1), n=fa(len(texts)), q=escape(texts[i])),
+            reply_markup=play_cancel_kb(),
+        )
+
+
 @router.callback_query(Play.review, PlayCb.filter(F.action == "retry"))
 async def cb_retry(
     cb: CallbackQuery,
@@ -624,9 +639,9 @@ async def cb_cancel(cb: CallbackQuery, state: FSMContext) -> None:
     current = await state.get_state()
     if current and current.startswith("Play:"):
         await state.clear()
-    await cb.answer(S.CANCELLED)
+    await cb.answer()
     if isinstance(cb.message, Message):
-        await cb.message.edit_reply_markup(reply_markup=None)
+        await cb.message.edit_text(S.PLAY_CANCELLED, reply_markup=play_next_kb())
 
 
 @router.callback_query(PlayCb.filter())

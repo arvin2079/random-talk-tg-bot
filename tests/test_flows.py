@@ -551,3 +551,86 @@ async def test_prev_next_walk_the_same_line_and_play_starts_a_new_one(sim: Sim) 
     # «🎲 حل کوییز» starts a fresh line: no «قبلی» on its first card.
     out = await sim.send(PLAYER, S.BTN_PLAY)
     assert S.BTN_PREV not in [t for t, _, _ in buttons(out)]
+
+
+async def test_main_menu_is_small_and_hub_navigates_in_place(sim: Sim) -> None:
+    from aiogram.methods import EditMessageReplyMarkup, EditMessageText
+
+    from bot.keyboards.callbacks import HubCb
+
+    await make_player(sim)
+    async with sim.sm() as s, s.begin():
+        u = await s.get(User, PLAYER)
+        assert u is not None
+        u.province, u.display_name = "thr", "آرش"  # complete profile → no extra button
+    menu = reply_buttons(await sim.send(PLAYER, "/start"))
+    assert menu == [S.BTN_PLAY, S.BTN_CREATE, S.BTN_ME, S.BTN_HELP]
+
+    out = await sim.send(PLAYER, S.BTN_ME)
+    assert "آرش" in texts(out) and S.BTN_MINE in [t for t, _, _ in buttons(out)]
+    # Sections edit the same message and always lead back to the hub.
+    out = await sim.press(PLAYER, HubCb(action="unlocks").pack())
+    assert all(not isinstance(c, SendMessage) for c in out) and any(
+        isinstance(c, EditMessageText) for c in out
+    )
+    assert S.UNLOCKS_EMPTY in texts(out) and HubCb(action="home").pack() in [cb for _, cb, _ in buttons(out)]
+    assert "سهمیهٔ امروز" in texts(await sim.press(PLAYER, HubCb(action="home").pack()))
+    for section in ("mine", "saved", "history", "profile", "invite"):
+        out = await sim.press(PLAYER, HubCb(action=section).pack())
+        assert HubCb(action="home").pack() in [cb for _, cb, _ in buttons(out)], section
+    # Opening the hub again strips the buttons of the previous live screen.
+    out = await sim.send(PLAYER, S.BTN_ME)
+    assert any(isinstance(c, EditMessageReplyMarkup) for c in out)
+    # Old menu buttons still work and refresh the keyboard.
+    out = await sim.send(PLAYER, S.BTN_UNLOCKS)
+    assert S.MENU_UPDATED in texts(out) and S.UNLOCKS_EMPTY in texts(out)
+    assert "👤 من" in texts(await sim.send(PLAYER, S.BTN_HELP))  # help explains the new menu
+
+
+async def test_menu_tap_mid_quiz_asks_before_leaving(sim: Sim) -> None:
+    from bot.keyboards.callbacks import FlowCb
+
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    await sim.send(PLAYER, f"/start q_{code}")
+    await sim.press(PLAYER, start_cb(quiz_id))
+    await sim.send(PLAYER, "تهران")  # answered 1 of 2
+    out = await sim.send(PLAYER, S.BTN_ME)
+    assert S.LEAVE_PLAY in texts(out) and "سهمیهٔ امروز" not in texts(out)
+    # «ادامه»: the current question comes back and answering continues normally.
+    out = await sim.press(PLAYER, FlowCb(action="stay").pack())
+    assert "سؤال ۲ از ۲" in texts(out)
+    await sim.send(PLAYER, S.BTN_ME)
+    # «خروج»: the quiz is dropped and the requested screen opens.
+    out = await sim.press(PLAYER, FlowCb(action="leave").pack())
+    assert "سهمیهٔ امروز" in texts(out)
+    assert "متوجه نشدم" in texts(await sim.send(PLAYER, "آبی"))  # no longer answering
+
+
+async def test_menu_tap_mid_creation_confirms_only_with_unsaved_work(sim: Sim) -> None:
+    from bot.keyboards.callbacks import FlowCb
+
+    await make_player(sim)
+    await sim.send(PLAYER, S.BTN_CREATE)
+    assert S.LEAVE_CREATE not in texts(await sim.send(PLAYER, S.BTN_ME))  # nothing typed yet: just leave
+    await sim.send(PLAYER, S.BTN_CREATE)
+    await sim.send(PLAYER, "پایتخت ایران کجاست؟")
+    out = await sim.send(PLAYER, S.BTN_PLAY)
+    assert S.LEAVE_CREATE in texts(out)
+    out = await sim.press(PLAYER, FlowCb(action="stay").pack())
+    assert "جواب درستِ" in texts(out)  # back at «send the answer of question 1»
+
+
+async def test_profile_text_edit_has_cancel_and_returns_to_profile(sim: Sim) -> None:
+    from bot.keyboards.callbacks import ProfileCb
+
+    await make_player(sim)
+    out = await sim.press(PLAYER, ProfileCb(action="bio").pack())
+    assert ProfileCb(action="back").pack() in [cb for _, cb, _ in buttons(out)]  # «❌ انصراف»
+    out = await sim.press(PLAYER, ProfileCb(action="back").pack())
+    assert "پروفایل تو" in texts(out)
+    assert "متوجه نشدم" in texts(await sim.send(PLAYER, "یک متن معمولی برای تست"))  # edit ended
+    # A real edit: confirmation + the refreshed profile in one message.
+    await sim.press(PLAYER, ProfileCb(action="bio").pack())
+    out = texts(await sim.send(PLAYER, "عاشق کوه و کتاب و قهوه"))
+    assert S.BIO_UPDATED in out and "عاشق کوه و کتاب و قهوه" in out and "پروفایل تو" in out
