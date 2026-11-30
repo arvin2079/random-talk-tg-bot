@@ -1,14 +1,15 @@
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
 from bot.db.models import SeePref, User
-from bot.handlers.menu import profile_text
+from bot.handlers.menu import profile_text, provinces_label
 from bot.keyboards.callbacks import ProfileCb
-from bot.keyboards.main import confirm_delete_account_kb, pref_kb, profile_kb
+from bot.keyboards.main import confirm_delete_account_kb, pref_kb, profile_kb, province_kb
+from bot.provinces import PROVINCES, clean_selection
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import delete_account
 from bot.services.limits import Limits
@@ -96,3 +97,70 @@ async def cb_delete_ok(cb: CallbackQuery, state: FSMContext, user: User, session
     if isinstance(cb.message, Message):
         await cb.message.edit_text(S.ACCOUNT_DELETED)
         await cb.message.answer("👋", reply_markup=ReplyKeyboardRemove())
+
+
+# ---------------------------------------------------------------- province (own) and province filter
+@router.callback_query(ProfileCb.filter(F.action == "prov"))
+async def cb_province(cb: CallbackQuery) -> None:
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await cb.message.edit_text(
+            S.ASK_PROVINCE_EDIT,
+            reply_markup=province_kb(
+                lambda code: ProfileCb(action="setprov", value=code),
+                extra=[(S.BTN_BACK, ProfileCb(action="back"))],
+            ),
+        )
+
+
+@router.callback_query(ProfileCb.filter(F.action == "setprov"))
+async def cb_set_province(
+    cb: CallbackQuery,
+    callback_data: ProfileCb,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+) -> None:
+    if callback_data.value in PROVINCES:
+        user.province = callback_data.value
+        await session.flush()
+    await cb.answer(S.PROVINCE_UPDATED)
+    if isinstance(cb.message, Message):
+        await cb.message.edit_text(await profile_text(user, session, rs, limits), reply_markup=profile_kb())
+
+
+def _see_provinces_view(user: User) -> tuple[str, InlineKeyboardMarkup]:
+    selected = set(clean_selection(user.see_provinces))
+    text = S.ASK_SEE_PROVINCES.format(current=provinces_label(sorted(selected)))
+    markup = province_kb(
+        lambda code: ProfileCb(action="seeprov", value=code),
+        selected=selected,
+        extra=[
+            (S.BTN_ALL_PROVINCES, ProfileCb(action="seeprov", value="all")),
+            (S.BTN_DONE, ProfileCb(action="back")),
+        ],
+    )
+    return text, markup
+
+
+@router.callback_query(ProfileCb.filter(F.action == "seeprov"))
+async def cb_see_provinces(
+    cb: CallbackQuery, callback_data: ProfileCb, user: User, session: AsyncSession
+) -> None:
+    """Multi-select: tap a province to toggle it; «all» clears the filter (= every province)."""
+    value = callback_data.value
+    if value == "all":
+        user.see_provinces = None
+    elif value in PROVINCES:
+        selected = set(clean_selection(user.see_provinces))
+        selected ^= {value}
+        user.see_provinces = sorted(selected) or None
+    if value:
+        await session.flush()
+        await cb.answer(S.SEE_PROVINCES_UPDATED)
+    else:
+        await cb.answer()
+    if isinstance(cb.message, Message):
+        text, markup = _see_provinces_view(user)
+        await cb.message.edit_text(text, reply_markup=markup)

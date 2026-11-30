@@ -7,12 +7,13 @@
 {% call toolbar(p, '/users', 'آیدی عددی، @username، نام یا متن bio') %}
   {{ select('status', 'وضعیت', [('active','✅ فعال'),('incomplete','⏳ ثبت‌نام ناقص'),('banned','🚫 بن‌شده'),('deleted','🗑 حذف‌شده'),('blocked_bot','📵 ربات را بلاک کرده')], p) }}
   {{ select('sex', 'جنسیت', [('male','👨 آقا'),('female','👩 خانم'),('none','نامشخص')], p) }}
+  {{ select('province', 'استان', PROVINCES.items()|list + [('none', 'تعیین نشده')], p) }}
   {{ select('pref', 'فیلتر کوییز', [('both','👫 هر دو'),('male','👨 آقایان'),('female','👩 خانم‌ها')], p) }}
 {% endcall %}
 <div class="table-wrap">
 <table class="table">
   <thead><tr>
-    {{ sort_th('آیدی', 'id', p) }}<th>کاربر</th>
+    {{ sort_th('آیدی', 'id', p) }}<th>کاربر</th><th>استان</th>
     {{ sort_th('امتیاز', 'points', p) }}{{ sort_th('کوییز', 'quizzes', p) }}{{ sort_th('تلاش', 'attempts', p) }}
     {{ sort_th('آشنایی', 'passes', p) }}{{ sort_th('تلاش روی کوییزهایش', 'received', p) }}{{ sort_th('دعوت', 'refs', p) }}
     {{ sort_th('گزارش باز', 'reports', p) }}{{ sort_th('عضویت', 'created', p) }}{{ sort_th('آخرین بازدید', 'seen', p) }}<th></th>
@@ -22,13 +23,14 @@
   <tr>
     <td class="mono"><a href="/users/{{ u.id }}">{{ u.id }}</a></td>
     <td>{{ user_chip(u) }}{% if not u.onboarded_at and not u.deleted_at %}<span class="badge amber">ناقص</span>{% endif %}</td>
+    <td class="nowrap">{{ PROVINCES.get(u.province or '', '—') }}</td>
     <td>{{ u.points|fa }}</td><td>{{ r.quizzes|fa }}</td><td>{{ r.attempts|fa }}</td><td>{{ r.passes|fa }}</td>
     <td>{{ r.received|fa }}</td><td>{{ r.refs|fa }}</td>
     <td>{% if r.reports %}<span class="badge red">{{ r.reports|fa }}</span>{% else %}<span class="muted">۰</span>{% endif %}</td>
     <td class="nowrap">{{ u.created_at|jdate }}</td><td class="nowrap muted">{{ u.last_seen_at|ago }}</td>
     <td>{{ ban_button(u, '/users' ~ qs(p), csrf) }}</td>
   </tr>
-  {% else %}<tr><td colspan="12" class="empty">کاربری پیدا نشد.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="13" class="empty">کاربری پیدا نشد.</td></tr>{% endfor %}
   </tbody>
 </table>
 </div>

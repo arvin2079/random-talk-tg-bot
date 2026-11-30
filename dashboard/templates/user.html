@@ -23,7 +23,9 @@
       <dt>یوزرنیم</dt><dd dir="ltr">{{ '@' ~ u.username if u.username else '—' }}</dd>
       <dt>نام</dt><dd>{{ u.first_name or '—' }}</dd>
       <dt>جنسیت</dt><dd>{{ SEX.get(u.sex or '', '—') }}</dd>
+      <dt>استان</dt><dd>{{ PROVINCES.get(u.province or '', '—') }}</dd>
       <dt>فیلتر کوییز</dt><dd>{{ PREF.get(u.see_pref, '—') }}</dd>
+      <dt>استان‌های پیشنهادی</dt><dd>{% if u.see_provinces %}{% for c in u.see_provinces %}<span class="badge">{{ PROVINCES.get(c, c) }}</span> {% endfor %}{% else %}همهٔ استان‌ها{% endif %}</dd>
       <dt>وضعیت</dt><dd>{% if u.is_banned %}<span class="badge red">بن</span>{% elif u.deleted_at %}<span class="badge gray">حذف‌شده ({{ u.deleted_at|jdate }})</span>{% elif u.onboarded_at %}<span class="badge green">فعال</span>{% else %}<span class="badge amber">ثبت‌نام ناقص</span>{% endif %}
         {% if u.bot_blocked %}<span class="badge gray">ربات را بلاک کرده</span>{% endif %}</dd>
       <dt>عضویت</dt><dd>{{ u.created_at|jdt }}</dd>

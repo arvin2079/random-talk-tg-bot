@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from bot.db.models import Attempt, Bookmark, Question, Quiz, QuizStatus, Report, User
+from bot.provinces import PROVINCES
 from dashboard.listing import ListParams, Page, apply_sort, like, paginate
 
 PERIODS = {"1d": 1, "7d": 7, "30d": 30, "90d": 90}
@@ -28,6 +29,7 @@ USER_FILTERS: dict[str, Any] = {
     "sex": ("male", "female", "none"),
     "status": ("active", "banned", "deleted", "incomplete", "blocked_bot"),
     "pref": ("male", "female", "both"),
+    "province": (*PROVINCES, "none"),
 }
 
 
@@ -76,6 +78,10 @@ async def list_users(session: AsyncSession, p: ListParams) -> Page:
         stmt = stmt.where(User.sex == f["sex"])
     if "pref" in f:
         stmt = stmt.where(User.see_pref == f["pref"])
+    if f.get("province") == "none":
+        stmt = stmt.where(User.province.is_(None))
+    elif "province" in f:
+        stmt = stmt.where(User.province == f["province"])
     status = f.get("status")
     if status == "active":
         stmt = stmt.where(

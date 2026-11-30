@@ -222,7 +222,7 @@ async def answer_quiz(sim: Sim, uid: int, quiz_id: int, answers: list[str]) -> l
 # ------------------------------------------------------------------------------------------ tests
 
 
-async def test_new_user_from_link_signs_up_in_two_steps_and_gets_the_quiz(sim: Sim) -> None:
+async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
     quiz_id, code = await make_owner_quiz(sim)
 
     calls = await sim.send(NEWBIE, f"/start q_{code}")
@@ -230,7 +230,10 @@ async def test_new_user_from_link_signs_up_in_two_steps_and_gets_the_quiz(sim: S
     assert "گپ‌کوییز" in out and "جنسیتت" in out  # welcome + step 1 (sex)
 
     calls = await sim.press(NEWBIE, OnboardCb(action="sex", value="male").pack())
-    assert "bio" in texts(calls)  # step 2 is the bio — no sex-preference step any more
+    assert "استان" in texts(calls)  # step 2: optional province (no sex-preference step any more)
+    assert any(cb == OnboardCb(action="prov", value="skip").pack() for _, cb, _ in buttons(calls))
+    calls = await sim.press(NEWBIE, OnboardCb(action="prov", value="thr").pack())
+    assert "bio" in texts(calls)  # step 3: bio
 
     calls = await sim.send(NEWBIE, "برنامه‌نویسم و عاشق سفر")
     out = texts(calls)
@@ -242,6 +245,7 @@ async def test_new_user_from_link_signs_up_in_two_steps_and_gets_the_quiz(sim: S
     async with sim.sm() as s:
         u = await s.get(User, NEWBIE)
         assert u is not None and u.see_pref == SeePref.BOTH and u.is_onboarded
+        assert u.province == "thr" and not u.see_provinces  # default: all provinces
         assert u.referred_by == OWNER  # joining through a quiz link credits its owner
 
 
@@ -317,6 +321,7 @@ async def test_link_pasted_during_signup_opens_after_signup(sim: Sim) -> None:
     quiz_id, code = await make_owner_quiz(sim)
     await sim.send(NEWBIE, "/start")
     await sim.press(NEWBIE, OnboardCb(action="sex", value="female").pack())
+    await sim.press(NEWBIE, OnboardCb(action="prov", value="skip").pack())  # province is optional
     out = texts(await sim.send(NEWBIE, f"https://t.me/{BOT_USERNAME}?start=q_{code}"))
     assert S.ONBOARD_FIRST in out  # can't play before finishing signup…
     out = texts(await sim.send(NEWBIE, "طراح گرافیک و عاشق گربه‌ها"))
@@ -376,7 +381,8 @@ async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> N
 
     # Signing up again starts fresh: no old quizzes, no old connections.
     out = texts(await sim.send(OWNER, "/start"))
-    assert "جنسیتت" not in out and "bio" in out  # sex stays locked → straight to bio
+    assert "جنسیتت" not in out and "استان" in out  # sex stays locked → province (optional) → bio
+    assert "bio" in texts(await sim.press(OWNER, OnboardCb(action="prov", value="skip").pack()))
     await sim.send(OWNER, "دوباره برگشتم و آماده‌ام")
     assert S.MINE_EMPTY in texts(await sim.send(OWNER, S.BTN_MINE))
     assert S.UNLOCKS_EMPTY in texts(await sim.send(OWNER, S.BTN_UNLOCKS))
@@ -395,3 +401,51 @@ async def test_create_quiz_shows_guide_then_creates(sim: Sim) -> None:
     await sim.press(PLAYER, CreateCb(action="finish").pack())
     await sim.press(PLAYER, CreateCb(action="k", value=1).pack())
     assert S.CREATE_DONE.split("\n")[0] in texts(await sim.press(PLAYER, CreateCb(action="publish").pack()))
+
+
+async def test_removed_connection_can_reconnect_via_link(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])  # passed → connected (attempt 1 of 2)
+    assert "قبلاً قفل" in texts(await sim.send(PLAYER, f"/start q_{code}"))
+    remove = [
+        cb for _, cb, _ in buttons(await sim.send(PLAYER, S.BTN_UNLOCKS)) if cb and cb.startswith("ul:")
+    ]
+    await sim.press(PLAYER, remove[0])
+    # After removing the connection the link opens the quiz again (1 attempt left) …
+    out = texts(await sim.send(PLAYER, f"/start q_{code}"))
+    assert "کوییز مرموز" in out and "۱ از ۲" in out
+    # … and passing again reconnects.
+    out = texts(await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"]))
+    assert "قبول شدی" in out and "@the_owner" in out
+    assert "@the_owner" in texts(await sim.send(PLAYER, S.BTN_UNLOCKS))
+
+
+async def test_province_filter_in_profile_and_feed(sim: Sim) -> None:
+    from bot.keyboards.callbacks import ProfileCb
+
+    quiz_id, _ = await make_owner_quiz(sim)  # owner has no province yet
+    await make_player(sim)
+    async with sim.sm() as s, s.begin():
+        owner = await s.get(User, OWNER)
+        assert owner is not None
+        owner.province = "isf"
+    # Default: all provinces → the quiz is offered and its card shows the province.
+    out = texts(await sim.send(PLAYER, S.BTN_PLAY))
+    assert "کوییز مرموز" in out and "اصفهان" in out
+    # Pick only «تهران» → Isfahan owner's quiz is no longer offered.
+    out = texts(await sim.press(PLAYER, ProfileCb(action="seeprov", value="thr").pack()))
+    assert "✅ تهران" in str(buttons(await sim.press(PLAYER, ProfileCb(action="seeprov").pack())))
+    assert S.PLAY_NONE.split("\n")[0] in texts(await sim.send(PLAYER, S.BTN_PLAY))
+    # Add «اصفهان» → offered again; «all» resets the filter.
+    await sim.press(PLAYER, ProfileCb(action="seeprov", value="isf").pack())
+    assert "کوییز مرموز" in texts(await sim.send(PLAYER, S.BTN_PLAY))
+    await sim.press(PLAYER, ProfileCb(action="seeprov", value="all").pack())
+    async with sim.sm() as s:
+        u = await s.get(User, PLAYER)
+        assert u is not None and u.see_provinces is None
+    # Own province from the profile.
+    await sim.press(PLAYER, ProfileCb(action="setprov", value="frs").pack())
+    out = texts(await sim.send(PLAYER, S.BTN_PROFILE))
+    assert "فارس" in out and "همهٔ استان‌ها" in out
+    _ = (quiz_id, out)

@@ -16,6 +16,7 @@ from sqlalchemy import and_, case, desc, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import Attempt, Block, Bookmark, Quiz, QuizStatus, SeePref, Skip, User
+from bot.provinces import clean_selection
 
 
 def _attempts_on_quiz(uid: int) -> Any:
@@ -47,12 +48,14 @@ def eligibility_conditions(
         User.is_banned.is_(False),
         User.deleted_at.is_(None),
         User.onboarded_at.is_not(None),
-        # Already unlocked this owner (through any of their quizzes).
+        # Already connected with this owner (through any of their quizzes) — unless the user removed
+        # that connection from their list, in which case they may answer and reconnect.
         ~exists().where(
             Attempt.user_id == uid,
             Attempt.owner_id == Quiz.owner_id,
             Attempt.passed.is_(True),
             Attempt.revoked_at.is_(None),
+            Attempt.user_hidden_at.is_(None),
         ),
         # An admin revoked this user's result on this quiz → no more chances on it.
         ~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id, Attempt.revoked_at.is_not(None)),
@@ -73,6 +76,8 @@ def eligibility_conditions(
         )
         if user.see_pref in (SeePref.MALE, SeePref.FEMALE):
             conds.append(User.sex == user.see_pref)
+        if provinces := clean_selection(user.see_provinces):  # empty = all provinces
+            conds.append(User.province.in_(provinces))
         if skip_cooldown_days:
             since = now - timedelta(days=skip_cooldown_days)
             conds.append(
@@ -154,9 +159,19 @@ async def history(
         select(
             Attempt.quiz_id.label("quiz_id"),
             func.count().label("tries"),
-            func.max(case((and_(Attempt.passed.is_(True), Attempt.revoked_at.is_(None)), 1), else_=0)).label(
-                "passed"
-            ),
+            func.max(
+                case(
+                    (
+                        and_(
+                            Attempt.passed.is_(True),
+                            Attempt.revoked_at.is_(None),
+                            Attempt.user_hidden_at.is_(None),
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ).label("passed"),
             func.max(case((Attempt.revoked_at.is_not(None), 1), else_=0)).label("revoked"),
             func.max(Attempt.correct_count).label("best"),
             func.max(Attempt.created_at).label("last_at"),

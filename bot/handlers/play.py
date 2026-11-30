@@ -24,6 +24,7 @@ from bot.keyboards.quiz import (
     play_next_kb,
     play_retry_kb,
 )
+from bot.provinces import name as province_name
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
 from bot.services.gamification import POINTS_ATTEMPTED, POINTS_PASS, POINTS_PASSED, difficulty
@@ -64,6 +65,7 @@ async def max_attempts(rs: RuntimeSettings) -> int:
 def card_text(quiz: Quiz, owner: User, left: int, mine: int, max_att: int) -> str:
     return S.PLAY_CARD.format(
         sex=S.SEX_ICON.get(owner.sex or "", "❔"),
+        province=province_name(owner.province) or S.NO_PROVINCE,
         bio=escape(owner.bio or "—"),  # owner text → always HTML-escaped
         n=fa(quiz.question_count),
         k=fa(quiz.min_correct),
@@ -414,6 +416,7 @@ async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_
                 Attempt.owner_id == owner.id,
                 Attempt.passed.is_(True),
                 Attempt.revoked_at.is_(None),
+                Attempt.user_hidden_at.is_(None),  # removed connections don't count
             )
         )
     )

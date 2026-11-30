@@ -6,7 +6,7 @@ get these quizzes at random, with no hint of who wrote them. An AI model (throug
 whether each answer means the same as the owner's answer (default model: `typesafe/jev-router`). If someone passes, both people get each
 other's Telegram contact and bio. No messages go through the bot.
 
-Signup is two steps: sex, then a bio. The quiz filter defaults to both sexes and can be changed in the profile.
+Signup: sex, province (optional, all 31 Iranian provinces), bio. Quiz filters by sex and by province (multi-select) default to "all" and are set in the profile.
 The quiz card shows the owner's bio and the quiz's attempt counts before you choose to answer.
 - **Attempts:** each user can answer a quiz up to N times (dashboard setting, default 2).
   Passing, or an admin revoking a result, ends their chances on that quiz.

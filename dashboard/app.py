@@ -22,6 +22,7 @@ from bot import strings_fa as S
 from bot.config import DashboardConfig
 from bot.db.models import Attempt, Quiz, QuizStatus, RequiredChat, Sex, User
 from bot.db.session import make_engine, make_sessionmaker
+from bot.provinces import PROVINCES
 from bot.repo import attempts as attempt_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo import reports as report_repo
@@ -348,9 +349,9 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
         if export:
             return csv_response(
                 "users",
-                ["id", "username", "name", "sex", "pref", "points", "quizzes", "attempts", "passes",
+                ["id", "username", "name", "sex", "province", "pref", "points", "quizzes", "attempts", "passes",
                  "received", "referrals", "open_reports", "banned", "deleted", "created", "last_seen", "bio"],
-                [[r.User.id, r.User.username, r.User.first_name, r.User.sex, r.User.see_pref, r.User.points,
+                [[r.User.id, r.User.username, r.User.first_name, r.User.sex, r.User.province, r.User.see_pref, r.User.points,
                   r.quizzes, r.attempts, r.passes, r.received, r.refs, r.reports, r.User.is_banned,
                   r.User.deleted_at, r.User.created_at, r.User.last_seen_at, r.User.bio] for r in page.rows],
             )  # fmt: skip
@@ -570,6 +571,7 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
         SEX=S.SEX_ICON,
         PREF=S.PREF_LABEL,
         REASONS=S.REPORT_REASONS,
+        PROVINCES=PROVINCES,
         QuizStatus=QuizStatus,
         Sex=Sex,
         qs=listing.query_string,

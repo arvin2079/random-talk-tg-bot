@@ -53,6 +53,9 @@ class User(Base):
     sex: Mapped[str | None] = mapped_column(String(8), index=True)
     see_pref: Mapped[str] = mapped_column(String(8), default=SeePref.BOTH, server_default=SeePref.BOTH)
     bio: Mapped[str | None] = mapped_column(Text)
+    province: Mapped[str | None] = mapped_column(String(8), index=True)  # bot.provinces code, optional
+    # Quiz-recommendation filter by the owner's province; empty/None = all provinces.
+    see_provinces: Mapped[list[str] | None] = mapped_column(JSON)
     onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     points: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     referred_by: Mapped[int | None] = mapped_column(BigInteger, index=True)

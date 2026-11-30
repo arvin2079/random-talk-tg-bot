@@ -1,9 +1,12 @@
+from collections.abc import Callable
+
 from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 from bot import strings_fa as S
 from bot.db.models import RequiredChat
 from bot.keyboards.callbacks import JOIN_CHECK, OnboardCb, PeerCb, ProfileCb
+from bot.provinces import PROVINCES
 
 
 def main_menu() -> ReplyKeyboardMarkup:
@@ -65,9 +68,11 @@ def report_reasons_kb(user_id: int) -> InlineKeyboardMarkup:
 def profile_kb() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_EDIT_BIO, callback_data=ProfileCb(action="bio"))
+    b.button(text=S.BTN_EDIT_PROVINCE, callback_data=ProfileCb(action="prov"))
     b.button(text=S.BTN_EDIT_PREF, callback_data=ProfileCb(action="pref"))
+    b.button(text=S.BTN_EDIT_SEE_PROVINCES, callback_data=ProfileCb(action="seeprov"))
     b.button(text=S.BTN_DELETE_ACCOUNT, callback_data=ProfileCb(action="delete"))
-    b.adjust(2, 1)
+    b.adjust(2, 2, 1)
     return b.as_markup()
 
 
@@ -81,4 +86,25 @@ def confirm_delete_account_kb() -> InlineKeyboardMarkup:
 def single(text: str, callback_data: str) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text=text, callback_data=callback_data)
+    return b.as_markup()
+
+
+def province_kb(
+    make: Callable[[str], OnboardCb | ProfileCb],
+    *,
+    selected: set[str] | None = None,
+    extra: list[tuple[str, OnboardCb | ProfileCb]] | None = None,
+) -> InlineKeyboardMarkup:
+    """31 provinces in 3 columns; ✅ marks selected ones (multi-select filter)."""
+    b = InlineKeyboardBuilder()
+    for code, title in PROVINCES.items():
+        mark = "✅ " if selected and code in selected else ""
+        b.button(text=f"{mark}{title}", callback_data=make(code))
+    b.adjust(3)
+    if extra:
+        tail = InlineKeyboardBuilder()
+        for text, cb in extra:
+            tail.button(text=text, callback_data=cb)
+        tail.adjust(len(extra))
+        b.attach(tail)
     return b.as_markup()

@@ -8,6 +8,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from bot import provinces
 from bot import strings_fa as S
 from bot.db.models import Attempt, User
 from bot.handlers.play import daily_limit, deal, show_bookmarks, show_history
@@ -150,6 +151,13 @@ async def menu_profile(
     await message.answer(await profile_text(user, session, rs, limits), reply_markup=profile_kb())
 
 
+def provinces_label(codes: object) -> str:
+    selected = provinces.clean_selection(codes)
+    if not selected:
+        return S.ALL_PROVINCES
+    return "، ".join(provinces.PROVINCES[c] for c in selected)
+
+
 async def profile_text(user: User, session: AsyncSession, rs: RuntimeSettings, limits: Limits) -> str:
     from html import escape
 
@@ -158,7 +166,9 @@ async def profile_text(user: User, session: AsyncSession, rs: RuntimeSettings, l
     used = await limits.used("attempt", user.id)
     return S.PROFILE.format(
         sex=S.SEX_ICON.get(user.sex or "", "❔"),
+        province=provinces.name(user.province) or S.NO_PROVINCE,
         pref=S.PREF_LABEL.get(user.see_pref, ""),
+        see_provinces=provinces_label(user.see_provinces),
         points=fa(user.points),
         level=fa(level),
         to_next=fa(points_for_level(level + 1) - user.points),

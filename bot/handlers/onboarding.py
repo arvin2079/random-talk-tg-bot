@@ -1,17 +1,18 @@
-"""Signup in two short steps: sex → bio. The quiz filter defaults to «both» and can be changed in the profile."""
+"""Signup: sex → province (optional) → bio. Filters default to «both sexes» and «all provinces»."""
 
 from datetime import UTC, datetime
 
 from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
 from bot.db.models import SeePref, Sex, User
 from bot.keyboards.callbacks import OnboardCb
-from bot.keyboards.main import main_menu, sex_kb
+from bot.keyboards.main import main_menu, province_kb, sex_kb
+from bot.provinces import PROVINCES
 from bot.repo.settings import RuntimeSettings
 from bot.services.limits import Limits
 from bot.services.referral import credit_referral
@@ -30,15 +31,25 @@ async def _ask_bio(message: Message, rs: RuntimeSettings, *, edit: bool) -> None
         await message.answer(text)
 
 
+def _province_step_kb() -> InlineKeyboardMarkup:
+    return province_kb(
+        lambda code: OnboardCb(action="prov", value=code),
+        extra=[(S.BTN_SKIP_STEP, OnboardCb(action="prov", value="skip"))],
+    )
+
+
 async def start_onboarding(message: Message, state: FSMContext, user: User, rs: RuntimeSettings) -> None:
     await state.clear()
     await message.answer(S.WELCOME)
-    if user.sex in Sex.ALL:  # e.g. a deleted account signing up again: sex stays locked
-        await state.set_state(Onboarding.bio)
-        await _ask_bio(message, rs, edit=False)
-    else:
+    if user.sex not in Sex.ALL:
         await state.set_state(Onboarding.sex)
         await message.answer(S.ASK_SEX, reply_markup=sex_kb())
+    elif user.province is None:  # e.g. a deleted account signing up again: sex stays locked
+        await state.set_state(Onboarding.province)
+        await message.answer(S.ASK_PROVINCE, reply_markup=_province_step_kb())
+    else:
+        await state.set_state(Onboarding.bio)
+        await _ask_bio(message, rs, edit=False)
 
 
 @router.callback_query(Onboarding.sex, OnboardCb.filter(F.action == "sex"))
@@ -50,6 +61,21 @@ async def on_sex(
         return
     if user.sex is None:  # set once; only admins can change it later
         user.sex = callback_data.value
+    await state.set_state(Onboarding.province)
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await cb.message.edit_text(S.ASK_PROVINCE, reply_markup=_province_step_kb())
+
+
+@router.callback_query(Onboarding.province, OnboardCb.filter(F.action == "prov"))
+async def on_province(
+    cb: CallbackQuery, callback_data: OnboardCb, state: FSMContext, user: User, rs: RuntimeSettings
+) -> None:
+    if callback_data.value != "skip":
+        if callback_data.value not in PROVINCES:
+            await cb.answer()
+            return
+        user.province = callback_data.value
     await state.set_state(Onboarding.bio)
     await cb.answer()
     if isinstance(cb.message, Message):
