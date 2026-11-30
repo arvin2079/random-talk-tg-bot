@@ -30,6 +30,7 @@ async def begin_create(
     await state.set_state(CreateQuiz.question)
     await state.update_data(items=[])
     max_q = await rs.get_int("max_questions")
+    await message.answer(S.CREATE_GUIDE)
     await message.answer(S.CREATE_INTRO.format(max=fa(max_q)), reply_markup=create_cancel_kb())
 
 

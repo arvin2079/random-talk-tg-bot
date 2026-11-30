@@ -381,3 +381,17 @@ async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> N
     assert S.MINE_EMPTY in texts(await sim.send(OWNER, S.BTN_MINE))
     assert S.UNLOCKS_EMPTY in texts(await sim.send(OWNER, S.BTN_UNLOCKS))
     _ = UnlockCb  # imported for clarity of the callback prefix used above
+
+
+async def test_create_quiz_shows_guide_then_creates(sim: Sim) -> None:
+    from bot.keyboards.callbacks import CreateCb
+
+    await make_player(sim)
+    out = texts(await sim.send(PLAYER, S.BTN_CREATE))
+    assert "هوش مصنوعی" in out and "مثال" in out and "سؤال اول را بفرست" in out
+    assert out.index("مثال") < out.index("سؤال اول را بفرست")  # guide comes first
+    await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
+    await sim.send(PLAYER, "قرمه‌سبزی")
+    await sim.press(PLAYER, CreateCb(action="finish").pack())
+    await sim.press(PLAYER, CreateCb(action="k", value=1).pack())
+    assert S.CREATE_DONE.split("\n")[0] in texts(await sim.press(PLAYER, CreateCb(action="publish").pack()))
