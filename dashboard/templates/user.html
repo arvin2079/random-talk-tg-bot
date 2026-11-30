@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}کاربر {{ u.id }}{% endblock %}
+{% block content %}
+<h1>کاربر <span dir="ltr">{{ u.id }}</span></h1>
+<section class="card">
+  <dl>
+    <dt>یوزرنیم</dt><dd dir="ltr">{{ '@' ~ u.username if u.username else '—' }}</dd>
+    <dt>نام</dt><dd>{{ u.first_name or '—' }}</dd>
+    <dt>جنسیت</dt><dd>{{ SEX.get(u.sex or '', '—') }}</dd>
+    <dt>فیلتر</dt><dd>{{ PREF.get(u.see_pref, '—') }}</dd>
+    <dt>امتیاز</dt><dd>{{ u.points }}</dd>
+    <dt>دعوت موفق</dt><dd>{{ refs }}</dd>
+    <dt>وضعیت</dt><dd>{% if u.is_banned %}🚫 بن{% elif u.deleted_at %}حذف‌شده{% elif u.onboarded_at %}✅ فعال{% else %}ثبت‌نام ناقص{% endif %}</dd>
+    <dt>گزارش‌های باز</dt><dd>{% for r, n in reports.items() %}{{ S.REPORT_REASONS.get(r, r) }}: {{ n }} {% else %}—{% endfor %}</dd>
+    <dt>بیو</dt><dd class="pre">{{ u.bio or '—' }}</dd>
+  </dl>
+  <div class="actions">
+    {% macro act(name, label, cls='') %}
+    <form method="post" action="/users/{{ u.id }}/action" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="action" value="{{ name }}">
+      <button class="{{ cls }}">{{ label }}</button>
+    </form>
+    {% endmacro %}
+    {% if u.is_banned %}{{ act('unban', '♻️ رفع بن') }}{% else %}{{ act('ban', '🔨 بن', 'danger') }}{% endif %}
+    {% if u.sex != 'male' %}{{ act('sex_male', '👨 تغییر به آقا') }}{% endif %}
+    {% if u.sex != 'female' %}{{ act('sex_female', '👩 تغییر به خانم') }}{% endif %}
+    {% if reports %}{{ act('dismiss', '✅ رد گزارش‌ها') }}{% endif %}
+  </div>
+</section>
+<h2>سؤال‌ها</h2>
+{% for q in quizzes %}
+<section class="card">
+  <div class="row between">
+    <strong>#{{ q.id }} — {{ STATUS.get(q.status, q.status) }} · حد قبولی {{ q.min_correct }} از {{ q.question_count }} · تلاش {{ q.attempts_count }} · قبولی {{ q.passes_count }}</strong>
+    <form method="post" action="/users/{{ u.id }}/action" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="action" value="delete_quiz">
+      <input type="hidden" name="quiz_id" value="{{ q.id }}">
+      <button class="danger">حذف سؤال</button>
+    </form>
+  </div>
+  <ol>
+    {% for x in questions[q.id] %}<li>{{ x.text }} ← <i>{{ x.answer }}</i></li>{% endfor %}
+  </ol>
+</section>
+{% else %}
+<p class="muted">سؤالی ندارد.</p>
+{% endfor %}
+{% endblock %}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}کانال‌های اجباری{% endblock %}
+{% block content %}
+<h1>کانال/گروه‌های اجباری</h1>
+<p class="muted">کاربران قبل از استفاده از ربات باید در همه‌ی این‌ها عضو باشند. ربات باید در هرکدام <b>ادمین</b> باشد.</p>
+<table>
+  <tr><th>عنوان</th><th>آیدی</th><th>لینک دعوت</th><th></th></tr>
+  {% for c in chats %}
+  <tr>
+    <td>{{ c.title }}</td>
+    <td dir="ltr">{{ c.chat_id }}</td>
+    <td dir="ltr">{{ c.invite_link or '—' }}</td>
+    <td>
+      <form method="post" action="/chats/{{ c.chat_id }}/delete" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="danger">حذف</button>
+      </form>
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="muted">هیچ کانال/گروه اجباری‌ای تعریف نشده.</td></tr>
+  {% endfor %}
+</table>
+<section class="card">
+  <h2>افزودن</h2>
+  <form method="post" action="/chats/add" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input name="ref" required maxlength="128" placeholder="@channel یا -100123... یا لینک t.me" dir="ltr">
+    <button>افزودن</button>
+  </form>
+</section>
+{% endblock %}

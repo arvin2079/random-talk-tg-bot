@@ -3,7 +3,7 @@
 A Persian Telegram bot that connects strangers through questions. Users write a bio and create quizzes:
 their own questions, their own answers, and how many correct answers are needed to pass. Other users
 get these quizzes at random, with no hint of who wrote them. An AI model (through OpenRouter) checks
-whether each answer means the same as the owner's answer. If someone passes, both people get each
+whether each answer means the same as the owner's answer (default model: `typesafe/jev-router`). If someone passes, both people get each
 other's Telegram contact and bio. No messages go through the bot.
 
 Users can save a quiz with 🔖 to answer it later. Each user can answer a given quiz only once, ever.
@@ -14,7 +14,7 @@ Users can save a quiz with 🔖 to answer it later. Each user can answer a given
 
 ```bash
 cp .env.example .env && chmod 600 .env
-# Fill in BOT_TOKEN, ADMIN_IDS and OPENROUTER_API_KEY.
+# Fill in BOT_TOKEN, OPENROUTER_API_KEY, DASHBOARD_USERNAME and DASHBOARD_PASSWORD_HASH (see below).
 # Generate both passwords with: openssl rand -hex 32
 docker compose up -d --build
 docker compose logs -f bot
@@ -26,16 +26,47 @@ docker compose logs -f bot
 - A compressed backup (`pg_dump`) is written to `./backups` every day and kept for 14 days. To restore one:
   `docker compose exec -T postgres pg_restore -U gapquiz -d gapquiz --clean < backups/<file>.dump`
 
-### Admin panel
+### Admin dashboard (web)
 
-Send `/admin` to the bot. Only the user IDs listed in `ADMIN_IDS` can open it. From there you can:
+The bot has no admin commands. Everything is managed from a web dashboard, which runs as its own
+container next to the bot.
 
-- **Required chats:** add or remove the channels and groups users must join before they can use the
-  bot. The bot has to be an admin in each one.
-- **Settings:** daily limits, quiz size limits, report thresholds, the AI model, and a daily cap on AI calls.
-  Changes take effect immediately.
-- **Other tools:** stats, a message to all users, finding a user (ban or unban them, change their sex, delete
-  their quizzes), and the list of reports.
+1. **Set a login.** Pick a username, then create the password hash and put both in `.env`:
+   ```bash
+   docker compose run --rm --no-deps dashboard python -m dashboard.passwd
+   # DASHBOARD_USERNAME=admin
+   # DASHBOARD_PASSWORD_HASH=scrypt:...
+   ```
+2. **Open it.** The dashboard listens only on the server's localhost (`127.0.0.1:8080`), so it is
+   not on the internet. Reach it through an SSH tunnel from your computer:
+   ```bash
+   ssh -L 8080:localhost:8080 you@your-server
+   # then open http://localhost:8080
+   ```
+   **Optional public HTTPS:** point a domain at the server, then set `DASHBOARD_DOMAIN` and
+   `DASHBOARD_TRUST_PROXY=true` in `.env` and run `docker compose --profile https up -d`.
+   Caddy gets a certificate automatically.
+
+What it manages:
+- **Required chats:** channels and groups users must join (the bot must be an admin in each).
+- **Settings:** daily limits, quiz limits, the save-for-later limit, report thresholds, the AI model,
+  and a daily cap on AI calls. Changes reach the bot within a minute.
+- **Users:** search, ban or unban, change sex, view and delete quizzes, dismiss reports.
+- **Reports, stats, and a text message to all users.**
+
+**Login protection:**
+- **Wrong-then-right rule:** after any wrong password, the next correct password is rejected with
+  the same "wrong" message; only a second correct entry in a row logs in. Someone working through a
+  password list who hits the right one sees "wrong" and moves on. The rule applies across all IPs.
+- **Lockout:** 5 failed attempts from one IP lock it out for 15 minutes, and every failure is slowed down.
+- **Alerts:** each successful login and each lockout is sent to `ADMIN_ALERT_CHAT_ID` on Telegram.
+- **Password storage:** only a scrypt hash is kept. Sessions live on the server, the cookies are
+  HttpOnly, Secure and SameSite=Strict, and sessions expire after 30 minutes idle or 8 hours total.
+- **Page safety:** every form has a CSRF token, and a strict content security policy with no
+  JavaScript is enforced.
+
+If you open the dashboard over plain HTTP on an address other than `localhost`, set
+`DASHBOARD_COOKIE_SECURE=false`, or the browser won't keep you logged in. Prefer the SSH tunnel or HTTPS.
 
 ## Development
 
@@ -53,7 +84,8 @@ uv run alembic revision --autogenerate -m "..."   # after changing bot/db/models
 |---|---|
 | `bot/main.py` | Entrypoint: wires everything together and starts polling. |
 | `bot/strings_fa.py` | All Persian text the bot shows. |
-| `bot/handlers/` | Message and button handlers. `admin/` holds the admin panel. |
+| `bot/handlers/` | Message and button handlers. |
+| `dashboard/` | Web admin dashboard: FastAPI app, login security, templates. |
 | `bot/middlewares/` | Code that runs before every handler: private chats only, rate limits, DB session, user and ban check, required-channel check, signup check. |
 | `bot/services/` | AI judge, quiz matching, daily limits, membership checks, text cleanup and validation, points and levels. |
 | `bot/repo/` | Database queries and the runtime settings. |

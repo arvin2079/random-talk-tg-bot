@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}گزارش‌ها{% endblock %}
+{% block content %}
+<h1>گزارش‌های باز</h1>
+<table>
+  <tr><th>کاربر</th><th>تعداد</th><th>دلایل</th></tr>
+  {% for tid, n, rs in items %}
+  <tr>
+    <td dir="ltr"><a href="/users/{{ tid }}">{{ tid }}</a></td>
+    <td>{{ n }}</td>
+    <td>{% for r, c in rs.items() %}{{ reasons.get(r, r) }}: {{ c }} {% endfor %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="3" class="muted">گزارش بازی وجود ندارد 🎉</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

@@ -78,8 +78,7 @@ class DbSessionMiddleware(BaseMiddleware):
 class UserMiddleware(BaseMiddleware):
     """Loads/creates the DB user, keeps username fresh, blocks banned users."""
 
-    def __init__(self, admin_ids: frozenset[int], redis: Redis) -> None:
-        self.admin_ids = admin_ids
+    def __init__(self, redis: Redis) -> None:
         self.redis = redis
 
     async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]) -> Any:
@@ -114,8 +113,7 @@ class UserMiddleware(BaseMiddleware):
         if user.bot_blocked:
             user.bot_blocked = False
 
-        is_admin = tg.id in self.admin_ids
-        if user.is_banned and not is_admin:
+        if user.is_banned:
             if await self.redis.set(f"bannote:{tg.id}", "1", nx=True, ex=86400):
                 await notify(event, S.BANNED, alert=True)
             elif isinstance(event, CallbackQuery):
@@ -124,5 +122,4 @@ class UserMiddleware(BaseMiddleware):
 
         data["user"] = user
         data["is_new_user"] = is_new
-        data["is_admin"] = is_admin
         return await handler(event, data)

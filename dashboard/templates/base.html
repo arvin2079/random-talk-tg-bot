@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{% block title %}داشبورد{% endblock %} · گپ‌کوییز</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{% if csrf and nav %}
+<header class="top">
+  <strong class="brand">🔮 گپ‌کوییز</strong>
+  <nav>
+    <a href="/" class="{{ 'on' if nav == 'home' }}">آمار</a>
+    <a href="/chats" class="{{ 'on' if nav == 'chats' }}">کانال‌های اجباری</a>
+    <a href="/settings" class="{{ 'on' if nav == 'settings' }}">تنظیمات</a>
+    <a href="/users" class="{{ 'on' if nav == 'users' }}">کاربران</a>
+    <a href="/reports" class="{{ 'on' if nav == 'reports' }}">گزارش‌ها</a>
+    <a href="/broadcast" class="{{ 'on' if nav == 'broadcast' }}">پیام همگانی</a>
+  </nav>
+  <form method="post" action="/logout" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="ghost">خروج</button>
+  </form>
+</header>
+{% endif %}
+<main>
+  {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

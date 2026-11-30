@@ -35,9 +35,3 @@ class PeerCb(CallbackData, prefix="pr"):
 class ProfileCb(CallbackData, prefix="pf"):
     action: str  # bio | pref | setpref | delete | delok | back
     value: str = ""
-
-
-class AdminCb(CallbackData, prefix="ad"):
-    action: str
-    arg: int = 0
-    extra: str = ""

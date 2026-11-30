@@ -1,0 +1,397 @@
+"""GapQuiz admin web dashboard (FastAPI, server-rendered, no JavaScript)."""
+
+import asyncio
+import logging
+import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from aiogram import Bot
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from redis.asyncio import Redis
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+
+from bot import strings_fa as S
+from bot.config import DashboardConfig
+from bot.db.models import Quiz, QuizStatus, RequiredChat, Sex, User
+from bot.db.session import make_engine, make_sessionmaker
+from bot.repo import quizzes as quiz_repo
+from bot.repo import reports as report_repo
+from bot.repo.settings import SPECS, RuntimeSettings, SettingError
+from bot.repo.users import count_referrals, find_user
+from bot.services import broadcast, moderation, stats
+from bot.services.alerts import Alerter
+from bot.services.limits import Clock
+from bot.services.required_chats import ChatError, add_chat, reset_membership_cache
+from dashboard.security import LoginGuard, LoginResult, Session, SessionStore, csrf_ok, verify_password_async
+
+log = logging.getLogger("dashboard")
+HERE = Path(__file__).parent
+COOKIE = "gq_session"
+LOGIN_CSRF_COOKIE = "gq_login_csrf"
+MAX_BODY = 64 * 1024
+
+# Fixed flash messages (never reflect user input into the page).
+FLASH = {
+    "saved": "✅ ذخیره شد.",
+    "done": "✅ انجام شد.",
+    "chat_added": "✅ کانال/گروه اضافه شد.",
+    "chat_nolink": "⚠️ اضافه شد، ولی لینک دعوت ساخته نشد؛ به ربات دسترسی «دعوت کاربران» بده.",
+    "chat_removed": "🗑 حذف شد.",
+    "chat_not_found": "❌ کانال/گروه پیدا نشد.",
+    "chat_not_admin": "❌ ربات در این کانال/گروه ادمین نیست.",
+    "chat_bad_ref": "❌ آیدی یا یوزرنیم نامعتبر است.",
+    "bc_started": "📨 ارسال همگانی شروع شد.",
+    "bc_running": "⏳ یک ارسال همگانی در حال اجراست.",
+    "bc_empty": "❌ متن پیام خالی یا خیلی طولانی است.",
+    "user_not_found": "❌ کاربر پیدا نشد.",
+    "invalid": "❌ مقدار نامعتبر.",
+    "bad_login": "نام کاربری یا رمز عبور اشتباه است.",
+    "locked": "⛔️ به دلیل تلاش‌های ناموفق زیاد، ورود از این آدرس موقتاً مسدود است.",
+    "expired": "نشست شما منقضی شد؛ دوباره وارد شوید.",
+}
+
+
+class SecurityHeaders(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        length = request.headers.get("content-length")
+        if length and (not length.isdigit() or int(length) > MAX_BODY):
+            return Response("payload too large", status_code=413)
+        resp = await call_next(request)
+        h = resp.headers
+        h["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'"
+        )
+        h["X-Frame-Options"] = "DENY"
+        h["X-Content-Type-Options"] = "nosniff"
+        h["Referrer-Policy"] = "no-referrer"
+        h["Cross-Origin-Opener-Policy"] = "same-origin"
+        h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        h["Cache-Control"] = "no-store"
+        if request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+            h["Strict-Transport-Security"] = "max-age=31536000"
+        return resp
+
+
+class NeedLogin(Exception):
+    pass
+
+
+def create_app(config: DashboardConfig) -> FastAPI:
+    state: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        redis = Redis.from_url(config.redis_url.get_secret_value(), decode_responses=True)
+        await redis.ping()
+        engine = make_engine(config.database_url.get_secret_value())
+        sm = make_sessionmaker(engine)
+        bot = Bot(config.bot_token.get_secret_value())
+        state.update(
+            redis=redis,
+            sm=sm,
+            bot=bot,
+            rs=RuntimeSettings(sm, config.openrouter_model),
+            clock=Clock(config.timezone),
+            guard=LoginGuard(redis),
+            sessions=SessionStore(
+                redis,
+                absolute_seconds=config.dashboard_session_hours * 3600,
+                idle_seconds=config.dashboard_idle_minutes * 60,
+            ),
+            alerter=Alerter(bot, redis, config.admin_alert_chat_id),
+            tasks=set(),
+        )
+        yield
+        await bot.session.close()
+        await redis.aclose()
+        await engine.dispose()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(SecurityHeaders)
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on for .html
+
+    # ------------------------------------------------------------ helpers
+    def client_ip(request: Request) -> str:
+        if config.dashboard_trust_proxy:
+            fwd = request.headers.get("x-forwarded-for", "")
+            parts = [p.strip() for p in fwd.split(",") if p.strip()]
+            if parts:
+                return parts[-1][:64]  # the entry appended by our own proxy
+        return request.client.host if request.client else "unknown"
+
+    def set_cookie(resp: Response, name: str, value: str, max_age: int) -> None:
+        resp.set_cookie(
+            name,
+            value,
+            max_age=max_age,
+            httponly=True,
+            secure=config.dashboard_cookie_secure,
+            samesite="strict",
+            path="/",
+        )
+
+    def redirect(url: str, flash: str | None = None) -> RedirectResponse:
+        if flash:
+            url += ("&" if "?" in url else "?") + f"m={flash}"
+        return RedirectResponse(url, status_code=303)
+
+    def render(request: Request, name: str, sess: Session | None, **ctx: Any) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request,
+            name,
+            {"csrf": sess.csrf if sess else "", "flash": FLASH.get(request.query_params.get("m", "")), **ctx},
+        )
+
+    async def auth(request: Request) -> Session:
+        sess = await state["sessions"].get(request.cookies.get(COOKIE))
+        if sess is None:
+            raise NeedLogin
+        return sess
+
+    async def auth_post(request: Request) -> tuple[Session, dict[str, str]]:
+        sess = await auth(request)
+        form = await request.form()
+        data = {k: str(v) for k, v in form.items() if isinstance(v, str)}
+        if not csrf_ok(sess.csrf, data.get("csrf")):
+            raise NeedLogin
+        return sess, data
+
+    def db() -> async_sessionmaker[AsyncSession]:
+        sm: async_sessionmaker[AsyncSession] = state["sm"]
+        return sm
+
+    @app.exception_handler(NeedLogin)
+    async def _need_login(request: Request, exc: NeedLogin) -> Response:
+        resp = redirect("/login", "expired" if request.cookies.get(COOKIE) else None)
+        resp.delete_cookie(COOKIE, path="/")
+        return resp
+
+    # ------------------------------------------------------------ auth pages
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request) -> Response:
+        token = secrets.token_urlsafe(32)
+        resp = templates.TemplateResponse(
+            request,
+            "login.html",
+            {"csrf": token, "flash": FLASH.get(request.query_params.get("m", ""))},
+        )
+        set_cookie(resp, LOGIN_CSRF_COOKIE, token, 900)
+        return resp
+
+    @app.post("/login")
+    async def login(request: Request) -> Response:
+        form = await request.form()
+        username = str(form.get("username", ""))[:128]
+        password = str(form.get("password", ""))[:256]
+        if not csrf_ok(request.cookies.get(LOGIN_CSRF_COOKIE, ""), str(form.get("csrf", ""))):
+            return redirect("/login")
+        ip = client_ip(request)
+        guard: LoginGuard = state["guard"]
+        alerter: Alerter = state["alerter"]
+        if await guard.is_locked(ip):
+            return redirect("/login", "locked")
+
+        # Always run the (slow) hash check so timing doesn't reveal whether the username exists.
+        pw_ok = await verify_password_async(password, config.dashboard_password_hash.get_secret_value())
+        user_ok = secrets.compare_digest(username.encode(), config.dashboard_username.encode())
+        result = await guard.attempt(ip, user_ok and pw_ok)
+
+        if result == LoginResult.LOCKED:
+            log.warning("dashboard login locked for ip=%s", ip)
+            await alerter.alert(
+                f"داشبورد: ورود از IP {ip} به دلیل تلاش‌های ناموفق مسدود شد.", key=f"dashlock:{ip}"
+            )
+            return redirect("/login", "locked")
+        if result != LoginResult.OK:
+            log.info("dashboard login rejected ip=%s", ip)
+            return redirect("/login", "bad_login")
+
+        token, _ = await state["sessions"].create()
+        log.info("dashboard login ok ip=%s", ip)
+        await alerter.alert(f"داشبورد: ورود موفق از IP {ip}", key=f"dashok:{secrets.token_hex(4)}")
+        resp = redirect("/")
+        set_cookie(resp, COOKIE, token, config.dashboard_session_hours * 3600)
+        resp.delete_cookie(LOGIN_CSRF_COOKIE, path="/")
+        return resp
+
+    @app.post("/logout")
+    async def logout(request: Request) -> Response:
+        await auth_post(request)
+        await state["sessions"].destroy(request.cookies.get(COOKIE))
+        resp = redirect("/login")
+        resp.delete_cookie(COOKIE, path="/")
+        return resp
+
+    # ------------------------------------------------------------ overview
+    @app.get("/", response_class=HTMLResponse)
+    async def home(request: Request) -> Response:
+        sess = await auth(request)
+        async with db()() as s:
+            data = await stats.collect(s, state["redis"], state["clock"].day_key())
+        return render(request, "home.html", sess, stats=data, nav="home")
+
+    # ------------------------------------------------------------ required chats
+    @app.get("/chats", response_class=HTMLResponse)
+    async def chats(request: Request) -> Response:
+        sess = await auth(request)
+        async with db()() as s:
+            rows = (await s.execute(select(RequiredChat).order_by(RequiredChat.added_at))).scalars().all()
+        return render(request, "chats.html", sess, chats=rows, nav="chats")
+
+    @app.post("/chats/add")
+    async def chats_add(request: Request) -> Response:
+        _, form = await auth_post(request)
+        try:
+            async with db()() as s, s.begin():
+                _, has_link = await add_chat(s, state["bot"], form.get("ref", "")[:128])
+        except ChatError as e:
+            return redirect("/chats", f"chat_{e.code}")
+        await reset_membership_cache(state["redis"])
+        return redirect("/chats", "chat_added" if has_link else "chat_nolink")
+
+    @app.post("/chats/{chat_id}/delete")
+    async def chats_delete(request: Request, chat_id: int) -> Response:
+        await auth_post(request)
+        async with db()() as s, s.begin():
+            row = await s.get(RequiredChat, chat_id)
+            if row is not None:
+                await s.delete(row)
+        await reset_membership_cache(state["redis"])
+        return redirect("/chats", "chat_removed")
+
+    # ------------------------------------------------------------ settings
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_page(request: Request) -> Response:
+        sess = await auth(request)
+        values = await state["rs"].all()
+        return render(request, "settings.html", sess, specs=SPECS, values=values, nav="settings")
+
+    @app.post("/settings")
+    async def settings_save(request: Request) -> Response:
+        _, form = await auth_post(request)
+        rs: RuntimeSettings = state["rs"]
+        current = await rs.all()
+        try:
+            for spec in SPECS:
+                raw = form.get(spec.key)
+                if raw is not None and raw.strip() != str(current.get(spec.key)):
+                    await rs.set(spec.key, raw)
+        except SettingError:
+            return redirect("/settings", "invalid")
+        return redirect("/settings", "saved")
+
+    # ------------------------------------------------------------ users
+    @app.get("/users", response_class=HTMLResponse)
+    async def users(request: Request) -> Response:
+        sess = await auth(request)
+        q = request.query_params.get("q", "").strip()[:64]
+        async with db()() as s:
+            if q:
+                u = await find_user(s, q)
+                if u is None:
+                    return redirect("/users", "user_not_found")
+                return redirect(f"/users/{u.id}")
+            recent = (await s.execute(select(User).order_by(desc(User.created_at)).limit(30))).scalars().all()
+        return render(request, "users.html", sess, users=recent, nav="users")
+
+    @app.get("/users/{user_id}", response_class=HTMLResponse)
+    async def user_page(request: Request, user_id: int) -> Response:
+        sess = await auth(request)
+        async with db()() as s:
+            u = await s.get(User, user_id)
+            if u is None:
+                return redirect("/users", "user_not_found")
+            quizzes = await quiz_repo.list_owned(s, u.id)
+            questions = {q.id: await quiz_repo.get_questions(s, q.id) for q in quizzes}
+            ctx = {
+                "u": u,
+                "quizzes": quizzes,
+                "questions": questions,
+                "refs": await count_referrals(s, u.id),
+                "reports": await report_repo.reasons_for(s, u.id),
+            }
+        return render(request, "user.html", sess, nav="users", S=S, **ctx)
+
+    @app.post("/users/{user_id}/action")
+    async def user_action(request: Request, user_id: int) -> Response:
+        _, form = await auth_post(request)
+        action = form.get("action", "")
+        async with db()() as s, s.begin():
+            u = await s.get(User, user_id)
+            if u is None:
+                return redirect("/users", "user_not_found")
+            if action == "ban":
+                await moderation.ban(s, u)
+            elif action == "unban":
+                await moderation.unban(s, u)
+            elif action in ("sex_male", "sex_female"):
+                await moderation.set_sex(s, u, Sex.MALE if action == "sex_male" else Sex.FEMALE)
+            elif action == "dismiss":
+                await moderation.dismiss_reports(s, u)
+            elif action == "delete_quiz":
+                qid = form.get("quiz_id", "")
+                quiz = await s.get(Quiz, int(qid)) if qid.isdigit() else None
+                if quiz is None or quiz.owner_id != u.id:
+                    return redirect(f"/users/{user_id}", "invalid")
+                await moderation.delete_quiz(s, quiz)
+            else:
+                return redirect(f"/users/{user_id}", "invalid")
+        return redirect(f"/users/{user_id}", "done")
+
+    # ------------------------------------------------------------ reports
+    @app.get("/reports", response_class=HTMLResponse)
+    async def reports(request: Request) -> Response:
+        sess = await auth(request)
+        async with db()() as s:
+            rows = await report_repo.open_grouped(s, limit=50)
+            items = [(tid, n, await report_repo.reasons_for(s, tid)) for tid, n in rows]
+        return render(request, "reports.html", sess, items=items, reasons=S.REPORT_REASONS, nav="reports")
+
+    # ------------------------------------------------------------ broadcast
+    @app.get("/broadcast", response_class=HTMLResponse)
+    async def broadcast_page(request: Request) -> Response:
+        sess = await auth(request)
+        async with db()() as s:
+            n = await broadcast.count_recipients(s)
+        return render(
+            request,
+            "broadcast.html",
+            sess,
+            recipients=n,
+            running=await broadcast.is_running(state["redis"]),
+            last=await broadcast.last_result(state["redis"]),
+            nav="broadcast",
+        )
+
+    @app.post("/broadcast")
+    async def broadcast_send(request: Request) -> Response:
+        _, form = await auth_post(request)
+        text = form.get("text", "").strip()
+        if not text or len(text) > broadcast.MAX_TEXT or form.get("confirm") != "yes":
+            return redirect("/broadcast", "bc_empty")
+        if not await broadcast.try_start_lock(state["redis"]):
+            return redirect("/broadcast", "bc_running")
+        task = asyncio.create_task(broadcast.run_broadcast(state["bot"], state["redis"], state["sm"], text))
+        state["tasks"].add(task)
+        task.add_done_callback(state["tasks"].discard)
+        return redirect("/broadcast", "bc_started")
+
+    # Template helpers
+    templates.env.globals.update(
+        STATUS=S.STATUS, SEX=S.SEX_ICON, PREF=S.PREF_LABEL, QuizStatus=QuizStatus, Sex=Sex
+    )
+    return app

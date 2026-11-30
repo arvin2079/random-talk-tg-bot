@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}پیام همگانی{% endblock %}
+{% block content %}
+<h1>پیام همگانی</h1>
+{% if running %}<div class="flash">⏳ یک ارسال همگانی در حال اجراست…</div>{% endif %}
+{% if last %}<p class="muted">آخرین ارسال: ✅ {{ last.ok }} موفق · 🚫 {{ last.failed }} ناموفق</p>{% endif %}
+<form method="post" action="/broadcast" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>متن پیام (متن ساده، حداکثر ۴۰۰۰ کاراکتر)
+    <textarea name="text" required maxlength="4000" rows="8"></textarea>
+  </label>
+  <label class="check"><input type="checkbox" name="confirm" value="yes" required> ارسال برای {{ recipients }} کاربر را تأیید می‌کنم</label>
+  <button {{ 'disabled' if running }}>ارسال</button>
+</form>
+{% endblock %}

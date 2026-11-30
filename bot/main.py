@@ -69,7 +69,6 @@ async def main() -> None:
     clock = Clock(config.timezone)
     limits = Limits(redis, clock)
     rs = RuntimeSettings(sm, config.openrouter_model)
-    assert config.admin_alert_chat_id is not None
     alerter = Alerter(bot, redis, config.admin_alert_chat_id)
     membership = MembershipService(bot, redis, sm, alerter)
     http = httpx.AsyncClient(headers={"User-Agent": "gapquiz-bot/1.0"})
@@ -106,7 +105,7 @@ async def main() -> None:
         observer.outer_middleware(PrivateOnlyMiddleware())
         observer.outer_middleware(ThrottlingMiddleware(redis))
         observer.outer_middleware(DbSessionMiddleware(sm))
-        observer.outer_middleware(UserMiddleware(config.admin_ids, redis))
+        observer.outer_middleware(UserMiddleware(redis))
         observer.outer_middleware(ForceJoinMiddleware(membership))
         observer.outer_middleware(OnboardingGateMiddleware())
 

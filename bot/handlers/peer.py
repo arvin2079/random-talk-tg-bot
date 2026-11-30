@@ -76,7 +76,7 @@ async def cb_reason(
         if target is not None:
             await quiz_repo.hide_all_of(session, target_id)
             await alerter.alert(
-                S.ADM_ALERT_AUTOHIDE.format(id=target_id, n=count),
+                S.ALERT_AUTOHIDE.format(id=target_id, n=count),
                 key=f"autohide:{target_id}",
                 every_seconds=86400,
             )

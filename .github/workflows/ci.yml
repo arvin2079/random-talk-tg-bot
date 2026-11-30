@@ -30,7 +30,7 @@ jobs:
       - name: Lint
         run: uv run ruff check . && uv run ruff format --check .
       - name: Type check
-        run: uv run mypy bot
+        run: uv run mypy bot dashboard
       - name: Tests (SQLite)
         run: uv run pytest -q
       - name: Tests (Postgres)

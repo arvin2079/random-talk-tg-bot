@@ -17,8 +17,6 @@ class ForceJoinMiddleware(BaseMiddleware):
         self.membership = membership
 
     async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]) -> Any:
-        if data.get("is_admin"):
-            return await handler(event, data)
         if isinstance(event, CallbackQuery) and event.data == JOIN_CHECK:
             return await handler(event, data)  # the handler performs a fresh check
 
@@ -61,7 +59,7 @@ async def maybe_store_referral(data: dict[str, Any], text: str) -> None:
 
 
 class OnboardingGateMiddleware(BaseMiddleware):
-    """Until onboarding is done, only /start, onboarding steps and (for admins) the admin panel work."""
+    """Until onboarding is done, only /start, /help and the onboarding steps work."""
 
     async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]) -> Any:
         user: User = data["user"]
@@ -78,12 +76,6 @@ class OnboardingGateMiddleware(BaseMiddleware):
         if text and (text.startswith("/start") or text.startswith("/help")):
             return await handler(event, data)
         if cb and (cb.startswith("ob:") or cb == JOIN_CHECK):
-            return await handler(event, data)
-        if data.get("is_admin") and (
-            (text and text.startswith("/admin"))
-            or (cb and cb.startswith("ad:"))
-            or (raw_state and raw_state.startswith("Admin"))
-        ):
             return await handler(event, data)
 
         from bot.handlers.onboarding import start_onboarding  # local import avoids a cycle

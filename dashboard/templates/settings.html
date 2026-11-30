@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}تنظیمات{% endblock %}
+{% block content %}
+<h1>تنظیمات</h1>
+<p class="muted">تغییرات حداکثر ظرف یک دقیقه در ربات اعمال می‌شود.</p>
+<form method="post" action="/settings" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% for spec in specs %}
+  <label>{{ spec.label }}
+    {% if spec.is_int %}
+    <input name="{{ spec.key }}" type="number" min="{{ spec.min }}" max="{{ spec.max }}" value="{{ values[spec.key] }}" required dir="ltr">
+    {% else %}
+    <input name="{{ spec.key }}" value="{{ values[spec.key] }}" required maxlength="128" dir="ltr">
+    {% endif %}
+  </label>
+  {% endfor %}
+  <button>ذخیره</button>
+</form>
+{% endblock %}

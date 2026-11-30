@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}ورود{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>🔮 ورود به داشبورد</h1>
+  <form method="post" action="/login" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>نام کاربری<input name="username" required maxlength="128" autocomplete="username" dir="ltr"></label>
+    <label>رمز عبور<input name="password" type="password" required maxlength="256" autocomplete="current-password" dir="ltr"></label>
+    <button>ورود</button>
+  </form>
+</section>
+{% endblock %}

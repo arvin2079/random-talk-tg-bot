@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}آمار{% endblock %}
+{% block content %}
+<h1>آمار</h1>
+<div class="grid">
+  <div class="stat"><span>کاربران</span><b>{{ stats.users }}</b><small>۲۴ ساعت اخیر: {{ stats.users_today }}</small></div>
+  <div class="stat"><span>ثبت‌نام کامل</span><b>{{ stats.onboarded }}</b><small>👨 {{ stats.male }} · 👩 {{ stats.female }}</small></div>
+  <div class="stat"><span>سؤال‌های فعال</span><b>{{ stats.active_quizzes }}</b><small>مخفی: {{ stats.hidden_quizzes }}</small></div>
+  <div class="stat"><span>تلاش‌ها</span><b>{{ stats.attempts }}</b><small>۲۴ ساعت اخیر: {{ stats.attempts_today }}</small></div>
+  <div class="stat"><span>قبولی‌ها (آشنایی)</span><b>{{ stats.passes }}</b><small>۲۴ ساعت اخیر: {{ stats.passes_today }}</small></div>
+  <div class="stat"><span>ذخیره‌شده‌ها</span><b>{{ stats.bookmarks }}</b></div>
+  <div class="stat"><span>گزارش‌های باز</span><b>{{ stats.open_reports }}</b><small><a href="/reports">بررسی</a></small></div>
+  <div class="stat"><span>بن‌شده</span><b>{{ stats.banned }}</b><small>ربات را بلاک کرده: {{ stats.bot_blocked }}</small></div>
+  <div class="stat"><span>درخواست‌های AI امروز</span><b>{{ stats.ai_calls_today }}</b></div>
+</div>
+{% endblock %}

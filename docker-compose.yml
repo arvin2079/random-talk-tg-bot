@@ -23,6 +23,45 @@ services:
     stop_grace_period: 30s
     logging: *logging
 
+  dashboard:
+    build: .
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "dashboard"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://gapquiz:${POSTGRES_PASSWORD:?}@postgres:5432/gapquiz
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+    # Only reachable from the server itself. Use an SSH tunnel, or the `https` profile (Caddy) below.
+    ports: ["127.0.0.1:${DASHBOARD_PORT:-8080}:8080"]
+    depends_on:
+      bot: { condition: service_healthy } # bot runs the DB migrations first
+    networks: [backend, egress, web]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    logging: *logging
+
+  # Optional public HTTPS for the dashboard:  docker compose --profile https up -d
+  # Needs DASHBOARD_DOMAIN (DNS pointing at this server) and DASHBOARD_TRUST_PROXY=true in .env.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${DASHBOARD_DOMAIN:-localhost}", "--to", "dashboard:8080"]
+    ports: ["80:80", "443:443"]
+    volumes: [caddydata:/data]
+    depends_on: [dashboard]
+    networks: [web]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
@@ -80,7 +119,9 @@ networks:
   backend:
     internal: true # Postgres/Redis are unreachable from outside; no ports published.
   egress: {}
+  web: {}
 
 volumes:
   pgdata:
   redisdata:
+  caddydata:

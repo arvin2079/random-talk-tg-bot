@@ -12,10 +12,12 @@ RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin app
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY bot ./bot
+COPY dashboard ./dashboard
 COPY alembic ./alembic
 COPY alembic.ini docker-entrypoint.sh ./
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER app
-HEALTHCHECK --interval=60s --timeout=5s --start-period=60s --retries=3 \
+# Bot healthcheck (the dashboard service overrides it in docker-compose.yml)
+HEALTHCHECK --interval=60s --timeout=5s --start-period=60s --start-interval=5s --retries=3 \
   CMD python -c "import sys,time; sys.exit(0 if time.time()-int(open('/tmp/bot-heartbeat').read())<120 else 1)"
 ENTRYPOINT ["/bin/sh", "./docker-entrypoint.sh"]

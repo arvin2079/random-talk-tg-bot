@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}کاربران{% endblock %}
+{% block content %}
+<h1>کاربران</h1>
+<form method="get" action="/users" class="row card">
+  <input name="q" required maxlength="64" placeholder="آیدی عددی یا @username" dir="ltr">
+  <button>جستجو</button>
+</form>
+<h2>آخرین کاربران</h2>
+<table>
+  <tr><th>آیدی</th><th>یوزرنیم</th><th>جنسیت</th><th>امتیاز</th><th>وضعیت</th></tr>
+  {% for u in users %}
+  <tr>
+    <td dir="ltr"><a href="/users/{{ u.id }}">{{ u.id }}</a></td>
+    <td dir="ltr">{{ '@' ~ u.username if u.username else '—' }}</td>
+    <td>{{ SEX.get(u.sex or '', '—') }}</td>
+    <td>{{ u.points }}</td>
+    <td>{% if u.is_banned %}🚫 بن{% elif u.deleted_at %}حذف‌شده{% elif u.onboarded_at %}✅ فعال{% else %}ناقص{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

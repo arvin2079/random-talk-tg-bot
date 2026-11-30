@@ -26,11 +26,3 @@ class Play(StatesGroup):
 
 class ProfileEdit(StatesGroup):
     bio = State()
-
-
-class AdminStates(StatesGroup):
-    add_chat = State()
-    setting_value = State()
-    broadcast = State()
-    broadcast_confirm = State()
-    find_user = State()
