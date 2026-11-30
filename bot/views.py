@@ -1,0 +1,38 @@
+"""Formatting helpers. Every piece of user-provided text is HTML-escaped here."""
+
+from html import escape
+
+from bot import strings_fa as S
+from bot.db.models import User
+from bot.services.gamification import level_for
+from bot.services.normalize import to_persian_digits
+from bot.services.text import TextError
+
+
+def contact(user: User) -> str:
+    if user.username:
+        return f"@{escape(user.username)}"
+    name = escape(user.first_name or "کاربر")
+    return S.NO_USERNAME_CONTACT.format(id=int(user.id), name=name)
+
+
+def contact_card(user: User) -> str:
+    return S.CONTACT_CARD.format(
+        sex=S.SEX_ICON.get(user.sex or "", "❔"),
+        level=to_persian_digits(level_for(user.points)),
+        contact=contact(user),
+        bio=escape(user.bio or "—"),
+    )
+
+
+def short(text: str | None, n: int = 80) -> str:
+    t = (text or "").replace("\n", " ")
+    return escape(t if len(t) <= n else t[: n - 1] + "…")
+
+
+def text_error(err: TextError, *, min_len: int = 1, max_len: int = 0) -> str:
+    return S.TEXT_ERRORS[err.value].format(min=to_persian_digits(min_len), max=to_persian_digits(max_len))
+
+
+def fa(n: int) -> str:
+    return to_persian_digits(n)

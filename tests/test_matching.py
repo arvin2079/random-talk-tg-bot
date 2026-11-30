@@ -1,0 +1,171 @@
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from bot.db.models import Attempt, Block, Bookmark, Quiz, QuizStatus, Skip, User
+from bot.repo import quizzes as quiz_repo
+from bot.repo.attempts import are_connected
+from bot.repo.users import delete_account
+from bot.services.matching import bookmarked_quizzes, get_eligible_quiz, pick_random_quiz
+
+NOW = datetime.now(UTC)
+
+
+def mk_user(uid: int, sex: str, pref: str = "both", **kw: object) -> User:
+    return User(id=uid, sex=sex, see_pref=pref, bio="bio", onboarded_at=NOW, **kw)
+
+
+async def mk_quiz(s: AsyncSession, owner: int, status: str = QuizStatus.ACTIVE) -> Quiz:
+    q = await quiz_repo.create_quiz(s, owner, [("q1", "a1"), ("q2", "a2")], 1)
+    q.status = status
+    await s.flush()
+    return q
+
+
+async def eligible_ids(s: AsyncSession, user: User, skip_days: int = 7) -> set[int]:
+    seen: set[int] = set()
+    for _ in range(40):  # random pick → sample a few times
+        r = await pick_random_quiz(s, user, skip_cooldown_days=skip_days)
+        if r:
+            seen.add(r[0].id)
+    return seen
+
+
+async def test_filters(session: AsyncSession) -> None:
+    me = mk_user(1, "male", "female")
+    f1, f2, m1 = mk_user(2, "female"), mk_user(3, "female"), mk_user(4, "male")
+    banned = mk_user(5, "female", is_banned=True)
+    not_onboarded = User(id=6, sex="female", see_pref="both")
+    session.add_all([me, f1, f2, m1, banned, not_onboarded])
+    await session.flush()
+
+    q_f1 = await mk_quiz(session, 2)
+    q_f2 = await mk_quiz(session, 3)
+    await mk_quiz(session, 4)  # male: filtered by pref
+    await mk_quiz(session, 5)  # banned owner
+    await mk_quiz(session, 6)  # owner not onboarded
+    await mk_quiz(session, 1)  # own quiz
+    await mk_quiz(session, 2, QuizStatus.PAUSED)
+    await mk_quiz(session, 3, QuizStatus.HIDDEN)
+
+    assert await eligible_ids(session, me) == {q_f1.id, q_f2.id}
+
+    me.see_pref = "both"
+    assert len(await eligible_ids(session, me)) == 3  # + male quiz
+
+
+async def test_attempts_skips_blocks(session: AsyncSession) -> None:
+    me = mk_user(1, "male")
+    a, b, c, d = mk_user(2, "female"), mk_user(3, "female"), mk_user(4, "female"), mk_user(5, "male")
+    session.add_all([me, a, b, c, d])
+    await session.flush()
+    qa = await mk_quiz(session, 2)
+    qa2 = await mk_quiz(session, 2)
+    qb = await mk_quiz(session, 3)
+    qc = await mk_quiz(session, 4)
+    qd = await mk_quiz(session, 5)
+
+    # Passed one of a's quizzes → none of a's quizzes are dealt again.
+    session.add(
+        Attempt(quiz_id=qa.id, user_id=1, owner_id=2, correct_count=2, total=2, passed=True, created_at=NOW)
+    )
+    # Failed b's quiz → b's quiz not dealt (no retry configured).
+    session.add(
+        Attempt(
+            quiz_id=qb.id,
+            user_id=1,
+            owner_id=3,
+            correct_count=0,
+            total=2,
+            passed=False,
+            created_at=NOW - timedelta(hours=5),
+        )
+    )
+    session.add(Skip(user_id=1, quiz_id=qc.id, skipped_at=NOW))  # recently skipped
+    session.add(Block(user_id=5, blocked_id=1))  # d blocked me
+    await session.flush()
+
+    assert await eligible_ids(session, me) == set()
+    # Failed attempt is never dealt again (one attempt per quiz, ever); skip expires at 0 days.
+    assert await eligible_ids(session, me, skip_days=0) == {qc.id}
+    assert await get_eligible_quiz(session, me, qb.id) is None
+
+    # Start re-check by id (forged callback): passed owner's other quiz, blocked owner → refused.
+    assert await get_eligible_quiz(session, me, qa2.id) is None
+    assert await get_eligible_quiz(session, me, qd.id) is None
+    assert await get_eligible_quiz(session, me, 999) is None
+
+
+async def test_ownership_check(session: AsyncSession) -> None:
+    session.add_all([mk_user(1, "male"), mk_user(2, "female")])
+    await session.flush()
+    q = await mk_quiz(session, 1)
+    assert await quiz_repo.get_owned(session, q.id, 1) is not None
+    assert await quiz_repo.get_owned(session, q.id, 2) is None  # forged mq:delok:<id> from another user
+    await quiz_repo.soft_delete(session, q)
+    assert await quiz_repo.get_owned(session, q.id, 1) is None
+    assert await quiz_repo.get_questions(session, q.id) == []
+
+
+async def test_connection_and_account_deletion(session: AsyncSession) -> None:
+    session.add_all([mk_user(1, "male"), mk_user(2, "female"), mk_user(3, "female")])
+    await session.flush()
+    q = await mk_quiz(session, 2)
+    session.add(
+        Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=1, total=2, passed=True, created_at=NOW)
+    )
+    await session.flush()
+    assert await are_connected(session, 1, 2)
+    assert await are_connected(session, 2, 1)
+    assert not await are_connected(session, 1, 3)  # can't report/block strangers
+
+    owner = await session.get(User, 2)
+    assert owner is not None
+    await delete_account(session, owner)
+    await session.flush()
+    session.expire_all()
+    owner = await session.get(User, 2)
+    assert owner is not None and owner.bio is None and owner.deleted_at is not None and owner.sex == "female"
+    assert not await are_connected(session, 1, 2)
+    assert await quiz_repo.list_owned(session, 2) == []
+
+
+async def test_bookmarks(session: AsyncSession) -> None:
+    me = mk_user(1, "male")
+    session.add_all([me, mk_user(2, "female"), mk_user(3, "female")])
+    await session.flush()
+    qa = await mk_quiz(session, 2)
+    qb = await mk_quiz(session, 3)
+    session.add(Bookmark(user_id=1, quiz_id=qa.id))
+    await session.flush()
+
+    # Saved quiz leaves the random feed but stays answerable from the bookmark list.
+    assert await eligible_ids(session, me) == {qb.id}
+    assert [q.id for q, _ in await bookmarked_quizzes(session, me)] == [qa.id]
+    assert await get_eligible_quiz(session, me, qa.id) is not None
+
+    # Owner pauses it → disappears from the bookmark list.
+    qa.status = QuizStatus.PAUSED
+    await session.flush()
+    assert await bookmarked_quizzes(session, me) == []
+
+    # Once answered, a saved quiz can't be answered again.
+    qa.status = QuizStatus.ACTIVE
+    session.add(Attempt(quiz_id=qa.id, user_id=1, owner_id=2, correct_count=0, total=2, passed=False))
+    await session.flush()
+    assert await bookmarked_quizzes(session, me) == []
+    assert await get_eligible_quiz(session, me, qa.id) is None
+
+
+async def test_one_attempt_unique_constraint(session: AsyncSession) -> None:
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+
+    session.add_all([mk_user(1, "male"), mk_user(2, "female")])
+    await session.flush()
+    q = await mk_quiz(session, 2)
+    session.add(Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=0, total=2, passed=False))
+    await session.flush()
+    session.add(Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=2, total=2, passed=True))
+    with pytest.raises(IntegrityError):
+        await session.flush()

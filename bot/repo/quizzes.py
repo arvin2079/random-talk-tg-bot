@@ -1,0 +1,74 @@
+from collections.abc import Sequence
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from bot.db.models import Question, Quiz, QuizStatus
+
+
+async def count_live(session: AsyncSession, owner_id: int) -> int:
+    stmt = (
+        select(func.count())
+        .select_from(Quiz)
+        .where(Quiz.owner_id == owner_id, Quiz.status != QuizStatus.DELETED)
+    )
+    return int((await session.execute(stmt)).scalar_one())
+
+
+async def create_quiz(
+    session: AsyncSession, owner_id: int, items: Sequence[tuple[str, str]], min_correct: int
+) -> Quiz:
+    if not items or not 1 <= min_correct <= len(items):
+        raise ValueError("invalid quiz")
+    quiz = Quiz(
+        owner_id=owner_id, min_correct=min_correct, question_count=len(items), status=QuizStatus.ACTIVE
+    )
+    session.add(quiz)
+    await session.flush()
+    for pos, (text, answer) in enumerate(items, start=1):
+        session.add(Question(quiz_id=quiz.id, position=pos, text=text, answer=answer))
+    await session.flush()
+    return quiz
+
+
+async def list_owned(session: AsyncSession, owner_id: int) -> list[Quiz]:
+    stmt = (
+        select(Quiz)
+        .where(Quiz.owner_id == owner_id, Quiz.status != QuizStatus.DELETED)
+        .order_by(Quiz.id.desc())
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def get_owned(session: AsyncSession, quiz_id: int, owner_id: int) -> Quiz | None:
+    """Ownership check: returns None unless the quiz belongs to owner_id and isn't deleted."""
+    stmt = select(Quiz).where(
+        Quiz.id == quiz_id, Quiz.owner_id == owner_id, Quiz.status != QuizStatus.DELETED
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_questions(session: AsyncSession, quiz_id: int) -> list[Question]:
+    stmt = select(Question).where(Question.quiz_id == quiz_id).order_by(Question.position)
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def soft_delete(session: AsyncSession, quiz: Quiz) -> None:
+    quiz.status = QuizStatus.DELETED
+    await session.execute(delete(Question).where(Question.quiz_id == quiz.id))
+
+
+async def hide_all_of(session: AsyncSession, owner_id: int) -> None:
+    await session.execute(
+        update(Quiz)
+        .where(Quiz.owner_id == owner_id, Quiz.status.in_([QuizStatus.ACTIVE, QuizStatus.PAUSED]))
+        .values(status=QuizStatus.HIDDEN)
+    )
+
+
+async def unhide_all_of(session: AsyncSession, owner_id: int) -> None:
+    await session.execute(
+        update(Quiz)
+        .where(Quiz.owner_id == owner_id, Quiz.status == QuizStatus.HIDDEN)
+        .values(status=QuizStatus.ACTIVE)
+    )

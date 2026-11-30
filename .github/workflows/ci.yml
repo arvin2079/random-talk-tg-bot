@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Type check
+        run: uv run mypy bot
+      - name: Tests (SQLite)
+        run: uv run pytest -q
+      - name: Tests (Postgres)
+        run: uv run pytest -q tests/test_matching.py
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
+      - name: Migrations apply cleanly and match models
+        env:
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
+        run: |
+          uv run python -c "import asyncio, sqlalchemy as sa; from sqlalchemy.ext.asyncio import create_async_engine as c
+          async def m():
+              e = c('postgresql+asyncpg://test:test@localhost:5432/test')
+              async with e.begin() as x: await x.execute(sa.text('DROP SCHEMA public CASCADE; CREATE SCHEMA public'))
+              await e.dispose()
+          asyncio.run(m())"
+          uv run alembic upgrade head
+          uv run alembic check
+      - name: Dependency audit
+        run: uv export --frozen --no-dev --no-hashes -o /tmp/req.txt && uvx pip-audit -r /tmp/req.txt
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t random-talk-bot .

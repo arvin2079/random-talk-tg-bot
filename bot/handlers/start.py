@@ -1,0 +1,65 @@
+from typing import Any
+
+from aiogram import F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+
+from bot import strings_fa as S
+from bot.db.models import User
+from bot.handlers.onboarding import start_onboarding
+from bot.keyboards.callbacks import JOIN_CHECK
+from bot.keyboards.main import join_gate, main_menu
+from bot.middlewares.gates import maybe_store_referral
+from bot.repo.settings import RuntimeSettings
+from bot.services.membership import MembershipService
+
+router = Router(name="start")
+
+
+@router.message(CommandStart())
+async def cmd_start(
+    message: Message, state: FSMContext, user: User, rs: RuntimeSettings, **data: Any
+) -> None:
+    data.update(user=user)
+    if message.text:
+        await maybe_store_referral(data, message.text)
+    if not user.is_onboarded:
+        await start_onboarding(message, state, user, rs)
+        return
+    await state.clear()
+    await message.answer(S.MAIN_MENU, reply_markup=main_menu())
+
+
+@router.message(Command("help"))
+async def cmd_help(message: Message) -> None:
+    await message.answer(S.HELP)
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext, user: User) -> None:
+    current = await state.get_state()
+    if current and current.startswith("Onboarding:"):
+        await message.answer(S.ONBOARD_FIRST)
+        return
+    await state.clear()
+    await message.answer(S.CANCELLED, reply_markup=main_menu() if user.is_onboarded else None)
+
+
+@router.callback_query(F.data == JOIN_CHECK)
+async def on_join_check(
+    cb: CallbackQuery, state: FSMContext, user: User, membership: MembershipService, rs: RuntimeSettings
+) -> None:
+    missing = await membership.missing_chats(user.id, use_cache=False)
+    if missing:
+        await cb.answer(S.JOIN_STILL_MISSING, show_alert=True)
+        if isinstance(cb.message, Message):
+            await cb.message.edit_reply_markup(reply_markup=join_gate(missing))
+        return
+    await cb.answer(S.JOIN_OK)
+    if isinstance(cb.message, Message):
+        await cb.message.delete()
+        if user.is_onboarded:
+            await cb.message.answer(S.MAIN_MENU, reply_markup=main_menu())
+        else:
+            await start_onboarding(cb.message, state, user, rs)

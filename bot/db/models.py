@@ -1,0 +1,173 @@
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# Auto-increment ids: BIGINT on Postgres, INTEGER on SQLite (tests) so autoincrement works there.
+BigId = BigInteger().with_variant(Integer(), "sqlite")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Sex:
+    MALE = "male"
+    FEMALE = "female"
+    ALL = (MALE, FEMALE)
+
+
+class SeePref:
+    MALE = "male"
+    FEMALE = "female"
+    BOTH = "both"
+    ALL = (MALE, FEMALE, BOTH)
+
+
+class QuizStatus:
+    ACTIVE = "active"
+    PAUSED = "paused"  # paused by owner
+    HIDDEN = "hidden"  # hidden by moderation (reports / ban)
+    DELETED = "deleted"
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)  # Telegram user id
+    username: Mapped[str | None] = mapped_column(String(64))
+    first_name: Mapped[str | None] = mapped_column(String(128))
+    sex: Mapped[str | None] = mapped_column(String(8), index=True)
+    see_pref: Mapped[str] = mapped_column(String(8), default=SeePref.BOTH, server_default=SeePref.BOTH)
+    bio: Mapped[str | None] = mapped_column(Text)
+    onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    points: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    referred_by: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    referral_credited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    referral_bonus: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    is_banned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    bot_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    @property
+    def is_onboarded(self) -> bool:
+        return self.onboarded_at is not None and self.deleted_at is None
+
+
+class Quiz(Base):
+    __tablename__ = "quizzes"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    owner_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
+    min_correct: Mapped[int] = mapped_column(Integer)
+    question_count: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default=QuizStatus.ACTIVE, index=True)
+    attempts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    passes_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Question(Base):
+    __tablename__ = "questions"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    quiz_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text)
+
+
+class Attempt(Base):
+    __tablename__ = "attempts"
+    __table_args__ = (
+        # Each user can answer a quiz only once, ever.
+        UniqueConstraint("user_id", "quiz_id", name="uq_attempts_user_quiz"),
+        Index("ix_attempts_owner_passed", "owner_id", "passed"),
+        Index("ix_attempts_user_passed", "user_id", "passed"),
+    )
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    quiz_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"))
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    owner_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    answers: Mapped[list[str] | None] = mapped_column(JSON)
+    verdicts: Mapped[list[bool] | None] = mapped_column(JSON)
+    correct_count: Mapped[int] = mapped_column(Integer)
+    total: Mapped[int] = mapped_column(Integer)
+    passed: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+
+class Bookmark(Base):
+    """A quiz the user saved to answer later."""
+
+    __tablename__ = "bookmarks"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    quiz_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Skip(Base):
+    __tablename__ = "skips"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    quiz_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), primary_key=True
+    )
+    skipped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Block(Base):
+    __tablename__ = "blocks"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    blocked_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Report(Base):
+    __tablename__ = "reports"
+    __table_args__ = (UniqueConstraint("reporter_id", "target_id", name="uq_reports_reporter_target"),)
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    reporter_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    target_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    reason: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open | dismissed | actioned
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RequiredChat(Base):
+    __tablename__ = "required_chats"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    title: Mapped[str] = mapped_column(String(256))
+    invite_link: Mapped[str | None] = mapped_column(String(256))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Setting(Base):
+    __tablename__ = "settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON)

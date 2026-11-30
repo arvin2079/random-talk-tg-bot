@@ -1,0 +1,134 @@
+from aiogram.types import InlineKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from bot import strings_fa as S
+from bot.db.models import Question, Quiz, QuizStatus
+from bot.keyboards.callbacks import CreateCb, MyQuizCb, PlayCb
+from bot.services.normalize import to_persian_digits
+
+
+def create_cancel_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    return b.as_markup()
+
+
+def create_next_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_FINISH, callback_data=CreateCb(action="finish"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    return b.as_markup()
+
+
+def k_kb(n: int, factory: str = "create", quiz_id: int = 0) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for k in range(1, n + 1):
+        if factory == "create":
+            b.button(text=to_persian_digits(k), callback_data=CreateCb(action="k", value=k))
+        else:
+            b.button(
+                text=to_persian_digits(k), callback_data=MyQuizCb(action="setk", quiz_id=quiz_id, extra=k)
+            )
+    b.adjust(5)
+    tail = InlineKeyboardBuilder()
+    if factory == "create":
+        tail.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    else:
+        tail.button(text=S.BTN_BACK, callback_data=MyQuizCb(action="view", quiz_id=quiz_id))
+    b.attach(tail)
+    return b.as_markup()
+
+
+def preview_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_PUBLISH, callback_data=CreateCb(action="publish"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    return b.as_markup()
+
+
+def my_quizzes_kb(quizzes: list[Quiz]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for q in quizzes:
+        b.button(
+            text=S.MINE_ITEM.format(
+                id=q.id, n=to_persian_digits(q.question_count), status=S.STATUS.get(q.status, q.status)
+            ),
+            callback_data=MyQuizCb(action="view", quiz_id=q.id),
+        )
+    b.adjust(1)
+    return b.as_markup()
+
+
+def quiz_detail_kb(quiz: Quiz) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    if quiz.status == QuizStatus.ACTIVE:
+        b.button(text=S.BTN_PAUSE, callback_data=MyQuizCb(action="pause", quiz_id=quiz.id))
+    elif quiz.status == QuizStatus.PAUSED:
+        b.button(text=S.BTN_RESUME, callback_data=MyQuizCb(action="resume", quiz_id=quiz.id))
+    b.button(text=S.BTN_CHANGE_K, callback_data=MyQuizCb(action="k", quiz_id=quiz.id))
+    b.button(text=S.BTN_EDIT_ANSWER, callback_data=MyQuizCb(action="edit", quiz_id=quiz.id))
+    b.button(text=S.BTN_DELETE, callback_data=MyQuizCb(action="del", quiz_id=quiz.id))
+    b.button(text=S.BTN_BACK, callback_data=MyQuizCb(action="list"))
+    b.adjust(2, 2, 1)
+    return b.as_markup()
+
+
+def confirm_delete_kb(quiz_id: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_DELETE_YES, callback_data=MyQuizCb(action="delok", quiz_id=quiz_id))
+    b.button(text=S.BTN_CANCEL, callback_data=MyQuizCb(action="view", quiz_id=quiz_id))
+    return b.as_markup()
+
+
+def choose_question_kb(quiz_id: int, questions: list[Question]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for q in questions:
+        label = q.text if len(q.text) <= 40 else q.text[:39] + "…"
+        b.button(
+            text=f"{to_persian_digits(q.position)}. {label}",
+            callback_data=MyQuizCb(action="ans", quiz_id=quiz_id, extra=q.id),
+        )
+    b.button(text=S.BTN_BACK, callback_data=MyQuizCb(action="view", quiz_id=quiz_id))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def play_card_kb(quiz_id: int, *, saved: bool = False) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_START, callback_data=PlayCb(action="start", quiz_id=quiz_id))
+    if saved:
+        b.button(text=S.BTN_UNSAVE, callback_data=PlayCb(action="unsave", quiz_id=quiz_id))
+        b.button(text=S.BTN_BACK, callback_data=PlayCb(action="saved"))
+        b.adjust(1, 2)
+    else:
+        b.button(text=S.BTN_SKIP, callback_data=PlayCb(action="skip", quiz_id=quiz_id))
+        b.button(text=S.BTN_SAVE, callback_data=PlayCb(action="save", quiz_id=quiz_id))
+        b.adjust(2, 1)
+    return b.as_markup()
+
+
+def bookmarks_kb(rows: list[tuple[int, str]]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for quiz_id, label in rows:
+        b.button(text=label, callback_data=PlayCb(action="open", quiz_id=quiz_id))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def play_cancel_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_CANCEL, callback_data=PlayCb(action="cancel"))
+    return b.as_markup()
+
+
+def play_next_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_NEXT_QUIZ, callback_data=PlayCb(action="next"))
+    return b.as_markup()
+
+
+def play_retry_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_RETRY, callback_data=PlayCb(action="retry"))
+    b.button(text=S.BTN_CANCEL, callback_data=PlayCb(action="cancel"))
+    return b.as_markup()

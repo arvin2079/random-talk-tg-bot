@@ -1,0 +1,89 @@
+from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
+
+from bot import strings_fa as S
+from bot.db.models import RequiredChat
+from bot.keyboards.callbacks import JOIN_CHECK, OnboardCb, PeerCb, ProfileCb
+
+
+def main_menu() -> ReplyKeyboardMarkup:
+    b = ReplyKeyboardBuilder()
+    b.button(text=S.BTN_PLAY)
+    b.button(text=S.BTN_CREATE)
+    b.button(text=S.BTN_MINE)
+    b.button(text=S.BTN_UNLOCKS)
+    b.button(text=S.BTN_PROFILE)
+    b.button(text=S.BTN_INVITE)
+    b.button(text=S.BTN_BOOKMARKS)
+    b.button(text=S.BTN_TOP)
+    b.adjust(2, 2, 2, 2)
+    return b.as_markup(resize_keyboard=True, is_persistent=True)
+
+
+def join_gate(chats: list[RequiredChat]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for chat in chats:
+        if chat.invite_link:
+            b.button(text=f"📢 {chat.title}", url=chat.invite_link)
+    b.button(text=S.BTN_JOINED, callback_data=JOIN_CHECK)
+    b.adjust(1)
+    return b.as_markup()
+
+
+def sex_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_MALE, callback_data=OnboardCb(action="sex", value="male"))
+    b.button(text=S.BTN_FEMALE, callback_data=OnboardCb(action="sex", value="female"))
+    return b.as_markup()
+
+
+def pref_kb(cb_factory: type[OnboardCb] | type[ProfileCb] = OnboardCb) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    action = "pref" if cb_factory is OnboardCb else "setpref"
+    for value, text in (("male", S.BTN_PREF_MALE), ("female", S.BTN_PREF_FEMALE), ("both", S.BTN_PREF_BOTH)):
+        b.button(text=text, callback_data=cb_factory(action=action, value=value))
+    b.adjust(2, 1)
+    return b.as_markup()
+
+
+def consent_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_ACCEPT, callback_data=OnboardCb(action="consent"))
+    return b.as_markup()
+
+
+def peer_kb(user_id: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_BLOCK, callback_data=PeerCb(action="block", user_id=user_id))
+    b.button(text=S.BTN_REPORT, callback_data=PeerCb(action="report", user_id=user_id))
+    return b.as_markup()
+
+
+def report_reasons_kb(user_id: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for key, text in S.REPORT_REASONS.items():
+        b.button(text=text, callback_data=PeerCb(action="reason", user_id=user_id, reason=key))
+    b.adjust(2)
+    return b.as_markup()
+
+
+def profile_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_EDIT_BIO, callback_data=ProfileCb(action="bio"))
+    b.button(text=S.BTN_EDIT_PREF, callback_data=ProfileCb(action="pref"))
+    b.button(text=S.BTN_DELETE_ACCOUNT, callback_data=ProfileCb(action="delete"))
+    b.adjust(2, 1)
+    return b.as_markup()
+
+
+def confirm_delete_account_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_DELETE_YES, callback_data=ProfileCb(action="delok"))
+    b.button(text=S.BTN_CANCEL, callback_data=ProfileCb(action="back"))
+    return b.as_markup()
+
+
+def single(text: str, callback_data: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=text, callback_data=callback_data)
+    return b.as_markup()

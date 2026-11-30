@@ -1,0 +1,143 @@
+from html import escape
+
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from bot import strings_fa as S
+from bot.db.models import Question, Quiz, QuizStatus, User
+from bot.keyboards.callbacks import MyQuizCb
+from bot.keyboards.quiz import choose_question_kb, confirm_delete_kb, k_kb, my_quizzes_kb, quiz_detail_kb
+from bot.repo import quizzes as quiz_repo
+from bot.repo.settings import RuntimeSettings
+from bot.services.gamification import difficulty
+from bot.services.text import validate_text
+from bot.states import EditQuiz
+from bot.views import fa, text_error
+
+router = Router(name="quiz_mine")
+
+
+async def show_list(message: Message, user: User, session: AsyncSession, *, edit: bool = False) -> None:
+    quizzes = await quiz_repo.list_owned(session, user.id)
+    if not quizzes:
+        text, markup = S.MINE_EMPTY, None
+    else:
+        text, markup = S.MINE_TITLE, my_quizzes_kb(quizzes)
+    if edit:
+        await message.edit_text(text, reply_markup=markup)
+    else:
+        await message.answer(text, reply_markup=markup)
+
+
+async def _detail_text(session: AsyncSession, quiz: Quiz) -> str:
+    questions = await quiz_repo.get_questions(session, quiz.id)
+    rows = "\n".join(
+        S.PREVIEW_ITEM.format(i=fa(q.position), q=escape(q.text), a=escape(q.answer)) for q in questions
+    )
+    return S.QUIZ_DETAIL.format(
+        id=quiz.id,
+        status=S.STATUS.get(quiz.status, quiz.status),
+        items=rows,
+        k=fa(quiz.min_correct),
+        n=fa(quiz.question_count),
+        attempts=fa(quiz.attempts_count),
+        passes=fa(quiz.passes_count),
+        difficulty=S.DIFFICULTY[difficulty(quiz.attempts_count, quiz.passes_count).value],
+    )
+
+
+@router.callback_query(MyQuizCb.filter(F.action == "list"))
+async def cb_list(cb: CallbackQuery, user: User, session: AsyncSession) -> None:
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await show_list(cb.message, user, session, edit=True)
+
+
+@router.callback_query(MyQuizCb.filter())
+async def cb_quiz_action(
+    cb: CallbackQuery, callback_data: MyQuizCb, user: User, session: AsyncSession, state: FSMContext
+) -> None:
+    if not isinstance(cb.message, Message):
+        await cb.answer()
+        return
+    # Ownership is verified server-side for every action: callback data can be forged.
+    quiz = await quiz_repo.get_owned(session, callback_data.quiz_id, user.id)
+    if quiz is None:
+        await cb.answer(S.NOT_FOUND, show_alert=True)
+        return
+    action = callback_data.action
+    msg = cb.message
+
+    if action == "pause" and quiz.status == QuizStatus.ACTIVE:
+        quiz.status = QuizStatus.PAUSED
+    elif action == "resume":
+        if quiz.status == QuizStatus.HIDDEN:
+            await cb.answer(S.HIDDEN_CANT_RESUME, show_alert=True)
+            return
+        if quiz.status == QuizStatus.PAUSED:
+            quiz.status = QuizStatus.ACTIVE
+    elif action == "del":
+        await cb.answer()
+        await msg.edit_text(S.CONFIRM_DELETE_QUIZ, reply_markup=confirm_delete_kb(quiz.id))
+        return
+    elif action == "delok":
+        await quiz_repo.soft_delete(session, quiz)
+        await cb.answer(S.QUIZ_DELETED)
+        await show_list(msg, user, session, edit=True)
+        return
+    elif action == "k":
+        await cb.answer()
+        await msg.edit_text(
+            S.CREATE_ASK_K.format(n=fa(quiz.question_count)),
+            reply_markup=k_kb(quiz.question_count, "mine", quiz.id),
+        )
+        return
+    elif action == "setk":
+        if 1 <= callback_data.extra <= quiz.question_count:
+            quiz.min_correct = callback_data.extra
+    elif action == "edit":
+        questions = await quiz_repo.get_questions(session, quiz.id)
+        await cb.answer()
+        await msg.edit_text(S.CHOOSE_QUESTION, reply_markup=choose_question_kb(quiz.id, questions))
+        return
+    elif action == "ans":
+        question = await session.get(Question, callback_data.extra)
+        if question is None or question.quiz_id != quiz.id:
+            await cb.answer(S.NOT_FOUND, show_alert=True)
+            return
+        await state.set_state(EditQuiz.answer)
+        await state.update_data(quiz_id=quiz.id, question_id=question.id)
+        await cb.answer()
+        await msg.answer(S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text)))
+        return
+
+    await cb.answer()
+    await session.flush()
+    await msg.edit_text(await _detail_text(session, quiz), reply_markup=quiz_detail_kb(quiz))
+
+
+@router.message(EditQuiz.answer)
+async def on_new_answer(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
+    hi = await rs.get_int("answer_max_len")
+    if not message.text:
+        await message.answer(S.SEND_TEXT_ONLY)
+        return
+    answer, err = validate_text(message.text, min_len=1, max_len=hi, forbid_links=False)
+    if err:
+        await message.answer(text_error(err, min_len=1, max_len=hi))
+        return
+    data = await state.get_data()
+    await state.clear()
+    quiz = await quiz_repo.get_owned(session, int(data.get("quiz_id", 0)), user.id)
+    question = await session.get(Question, int(data.get("question_id", 0)))
+    if quiz is None or question is None or question.quiz_id != quiz.id:
+        await message.answer(S.NOT_FOUND)
+        return
+    question.answer = answer
+    await session.flush()
+    await message.answer(S.ANSWER_UPDATED)
+    await message.answer(await _detail_text(session, quiz), reply_markup=quiz_detail_kb(quiz))
