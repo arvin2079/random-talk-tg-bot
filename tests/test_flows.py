@@ -235,7 +235,7 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
     calls = await sim.press(NEWBIE, OnboardCb(action="prov", value="thr").pack())
     assert "اسمی" in texts(calls)  # step 3: optional name
     assert any(cb == OnboardCb(action="name", value="skip").pack() for _, cb, _ in buttons(calls))
-    assert "bio" in texts(await sim.send(NEWBIE, "  علی\nرضا  "))  # step 4: bio
+    assert "پیام برای دیگران" in texts(await sim.send(NEWBIE, "  علی\nرضا  "))  # step 4: message
 
     calls = await sim.send(NEWBIE, "برنامه‌نویسم و عاشق سفر")
     out = texts(calls)
@@ -351,7 +351,7 @@ async def test_rtl_guard_on_lines_starting_with_latin() -> None:
         for line in value.split("\n"):
             if S._first_strong_is_latin(line):
                 pytest.fail(f"{name}: line starts LTR without RLM: {line!r}")
-    assert S.PROFILE.count(rlm) >= 1  # "📝 bio تو" line is guarded
+    assert S._rtl("ok تو\nسلام").startswith(rlm)  # a line starting with Latin text gets an RLM
 
 
 async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> None:
@@ -387,7 +387,7 @@ async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> N
     out = texts(await sim.send(OWNER, "/start"))
     assert "جنسیتت" not in out and "استان" in out  # sex stays locked → province (optional) → bio
     assert "اسمی" in texts(await sim.press(OWNER, OnboardCb(action="prov", value="skip").pack()))
-    assert "bio" in texts(await sim.press(OWNER, OnboardCb(action="name", value="skip").pack()))
+    assert "پیام برای دیگران" in texts(await sim.press(OWNER, OnboardCb(action="name", value="skip").pack()))
     await sim.send(OWNER, "دوباره برگشتم و آماده‌ام")
     assert S.MINE_EMPTY in texts(await sim.send(OWNER, S.BTN_MINE))
     assert S.UNLOCKS_EMPTY in texts(await sim.send(OWNER, S.BTN_UNLOCKS))

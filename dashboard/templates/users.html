@@ -4,7 +4,7 @@
 {% block content %}
 {% set p = page.params %}
 <header class="page-head"><h1>👥 کاربران</h1><span class="muted">{{ page.total|fa }} کاربر</span></header>
-{% call toolbar(p, '/users', 'آیدی عددی، @username، نام یا متن bio') %}
+{% call toolbar(p, '/users', 'آیدی عددی، @username، نام یا متن پیام') %}
   {{ select('status', 'وضعیت', [('active','✅ فعال'),('incomplete','⏳ ثبت‌نام ناقص'),('banned','🚫 بن‌شده'),('deleted','🗑 حذف‌شده'),('blocked_bot','📵 ربات را بلاک کرده')], p) }}
   {{ select('sex', 'جنسیت', [('male','👨 آقا'),('female','👩 خانم'),('none','نامشخص')], p) }}
   {{ select('province', 'استان', PROVINCES.items()|list + [('none', 'تعیین نشده')], p) }}

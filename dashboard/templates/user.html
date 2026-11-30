@@ -32,7 +32,7 @@
       <dt>آخرین بازدید</dt><dd>{{ u.last_seen_at|ago }}</dd>
       <dt>دعوت‌شده توسط</dt><dd>{{ user_chip(referrer, True) if referrer else '—' }}</dd>
       <dt>گزارش‌های باز</dt><dd>{% for r, n in reports.items() %}<span class="badge red">{{ REASONS.get(r, r) }}: {{ n|fa }}</span> {% else %}—{% endfor %}</dd>
-      <dt>bio</dt><dd class="pre">{{ u.bio or '—' }}</dd>
+      <dt>پیام برای دیگران</dt><dd class="pre">{{ u.bio or '—' }}</dd>
     </dl>
   </section>
   <section class="card">
