@@ -1,19 +1,36 @@
 {% extends "base.html" %}
-{% from "_ban.html" import ban_button %}
+{% from "_ui.html" import sort_th, select, toolbar, pager, user_chip, ban_button %}
 {% block title %}گزارش‌ها{% endblock %}
 {% block content %}
-<h1>گزارش‌های باز</h1>
-<table>
-  <tr><th>کاربر</th><th>تعداد</th><th>دلایل</th><th></th></tr>
-  {% for tid, n, rs, target in items %}
+{% set p = page.params %}
+<header class="page-head"><h1>🚩 گزارش‌ها</h1><span class="muted">{{ page.total|fa }} گزارش</span></header>
+{% call toolbar(p, '/reports', 'آیدی یا @username گزارش‌دهنده یا گزارش‌شده') %}
+  {{ select('status', 'وضعیت', [('open','🔴 باز'),('actioned','🔨 رسیدگی‌شده'),('dismissed','✅ ردشده')], p) }}
+  {{ select('reason', 'دلیل', REASONS.items()|list, p) }}
+  {{ select('period', 'بازه', [('1d','۲۴ ساعت'),('7d','۷ روز'),('30d','۳۰ روز'),('90d','۹۰ روز')], p) }}
+{% endcall %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr>{{ sort_th('زمان', 'date', p) }}<th>گزارش‌دهنده</th>{{ sort_th('گزارش‌شده', 'target', p) }}<th>دلیل</th><th>وضعیت</th><th></th></tr></thead>
+  <tbody>
+  {% for r in page.rows %}{% set rep = r.Report %}
   <tr>
-    <td dir="ltr"><a href="/users/{{ tid }}">{{ tid }}</a></td>
-    <td>{{ n }}</td>
-    <td>{% for r, c in rs.items() %}{{ reasons.get(r, r) }}: {{ c }} {% endfor %}</td>
-    <td>{% if target %}{{ ban_button(target, '/reports', csrf) }}{% endif %}</td>
+    <td class="nowrap">{{ rep.created_at|jdt }}</td>
+    <td>{{ user_chip(r[1], True) }}</td><td>{{ user_chip(r[2]) }}</td>
+    <td>{{ REASONS.get(rep.reason, rep.reason) }}</td>
+    <td>{% set c = {'open': 'red', 'actioned': 'amber', 'dismissed': 'green'}.get(rep.status, 'gray') %}
+      <span class="badge {{ c }}">{{ {'open': 'باز', 'actioned': 'رسیدگی‌شده', 'dismissed': 'ردشده'}.get(rep.status, rep.status) }}</span></td>
+    <td class="nowrap">{% if r[2] %}
+      {% if rep.status == 'open' %}
+      <form method="post" action="/users/{{ rep.target_id }}/action" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="dismiss">
+        <input type="hidden" name="back" value="/reports{{ qs(p) }}"><button class="small ghost">✅ رد</button></form>
+      {% endif %}
+      {{ ban_button(r[2], '/reports' ~ qs(p), csrf) }}{% endif %}</td>
   </tr>
-  {% else %}
-  <tr><td colspan="4" class="muted">گزارش بازی وجود ندارد 🎉</td></tr>
-  {% endfor %}
+  {% else %}<tr><td colspan="6" class="empty">گزارشی پیدا نشد 🎉</td></tr>{% endfor %}
+  </tbody>
 </table>
+</div>
+{{ pager(page, '/reports') }}
 {% endblock %}

@@ -7,26 +7,33 @@
   <title>{% block title %}داشبورد{% endblock %} · گپ‌کوییز</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="{{ 'auth' if not nav else '' }}">
 {% if csrf and nav %}
-<header class="top">
-  <strong class="brand">🔮 گپ‌کوییز</strong>
+<aside class="side">
+  <div class="brand"><span class="logo">🔮</span><div><b>گپ‌کوییز</b><small>پنل مدیریت</small></div></div>
   <nav>
-    <a href="/" class="{{ 'on' if nav == 'home' }}">آمار</a>
-    <a href="/chats" class="{{ 'on' if nav == 'chats' }}">کانال‌های اجباری</a>
-    <a href="/settings" class="{{ 'on' if nav == 'settings' }}">تنظیمات</a>
-    <a href="/quizzes" class="{{ 'on' if nav == 'quizzes' }}">کوییزها</a>
-    <a href="/users" class="{{ 'on' if nav == 'users' }}">کاربران</a>
-    <a href="/reports" class="{{ 'on' if nav == 'reports' }}">گزارش‌ها</a>
-    <a href="/broadcast" class="{{ 'on' if nav == 'broadcast' }}">پیام همگانی</a>
+    {% set items = [
+      ('home', '/', '📊', 'نمای کلی'),
+      ('users', '/users', '👥', 'کاربران'),
+      ('quizzes', '/quizzes', '🧩', 'کوییزها'),
+      ('attempts', '/attempts', '🎯', 'تلاش‌ها'),
+      ('connections', '/attempts?result=passed', '🔓', 'آشنایی‌ها'),
+      ('reports', '/reports', '🚩', 'گزارش‌ها'),
+      ('chats', '/chats', '📢', 'کانال‌های اجباری'),
+      ('broadcast', '/broadcast', '📨', 'پیام همگانی'),
+      ('settings', '/settings', '⚙️', 'تنظیمات'),
+    ] %}
+    {% for key, href, icon, label in items %}
+      <a href="{{ href }}" class="{{ 'on' if nav == key }}"><span>{{ icon }}</span>{{ label }}</a>
+    {% endfor %}
   </nav>
-  <form method="post" action="/logout" class="inline">
+  <form method="post" action="/logout" class="logout">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button class="ghost">خروج</button>
+    <button class="ghost wide">↩︎ خروج</button>
   </form>
-</header>
+</aside>
 {% endif %}
-<main>
+<main class="{{ 'with-side' if csrf and nav else '' }}">
   {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
   {% block content %}{% endblock %}
 </main>

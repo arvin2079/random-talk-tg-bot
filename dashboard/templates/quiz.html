@@ -1,76 +1,71 @@
 {% extends "base.html" %}
-{% from "_ban.html" import ban_button %}
+{% from "_ui.html" import user_chip, quiz_status, attempt_result, ban_button, revoke_button %}
 {% block title %}کوییز #{{ quiz.id }}{% endblock %}
 {% block content %}
-<h1>کوییز #{{ quiz.id }} <small class="muted">{{ STATUS.get(quiz.status, quiz.status) }}</small></h1>
+<header class="page-head"><h1>🧩 کوییز #{{ quiz.id }} {{ quiz_status(quiz.status) }}</h1>
+  <a class="btn ghost" href="/attempts?quiz={{ quiz.id }}">همهٔ تلاش‌ها در جدول ←</a></header>
+
+<div class="grid2">
+  <section class="card">
+    <div class="card-head"><h2>سازنده</h2>{% if owner %}{{ ban_button(owner, '/quizzes/' ~ quiz.id, csrf) }}{% endif %}</div>
+    {{ user_chip(owner) }}
+    <p class="bio">{{ owner.bio if owner and owner.bio else '—' }}</p>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>مشخصات</h2></div>
+    <dl class="kv">
+      <dt>حد قبولی</dt><dd>{{ quiz.min_correct|fa }} از {{ quiz.question_count|fa }}</dd>
+      <dt>تلاش / قبولی</dt><dd>{{ quiz.attempts_count|fa }} / {{ quiz.passes_count|fa }}
+        {% if quiz.attempts_count %}({{ ((quiz.passes_count * 100 / quiz.attempts_count)|round|int)|fa }}٪){% endif %}</dd>
+      <dt>لینک اشتراک</dt><dd dir="ltr" class="mono">{{ ('q_' ~ quiz.share_code) if quiz.share_code else '—' }}</dd>
+      <dt>ساخته‌شده</dt><dd>{{ quiz.created_at|jdt }}</dd>
+      {% if quiz.deleted_at %}<dt>حذف‌شده</dt><dd>{{ quiz.deleted_at|jdt }}</dd>{% endif %}
+    </dl>
+    <div class="actions">
+      {% macro qact(name, label, cls='') %}
+      <form method="post" action="/quizzes/{{ quiz.id }}/action" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="{{ name }}">
+        <button class="small {{ cls }}">{{ label }}</button></form>
+      {% endmacro %}
+      {% if quiz.status == QuizStatus.HIDDEN %}{{ qact('unhide', '👁 نمایش دوباره', 'ghost') }}{% elif quiz.status != QuizStatus.DELETED %}{{ qact('hide', '🚫 مخفی کردن', 'ghost') }}{% endif %}
+      {% if quiz.status != QuizStatus.DELETED %}{{ qact('delete', '🗑 حذف کوییز', 'danger') }}{% endif %}
+    </div>
+  </section>
+</div>
+
 <section class="card">
-  <dl>
-    <dt>صاحب</dt><dd>{% if owner %}<a href="/users/{{ owner.id }}" dir="ltr">{{ '@' ~ owner.username if owner.username else owner.id }}</a> {{ SEX.get(owner.sex or '', '') }} {% if owner.is_banned %}🚫{% endif %} {{ ban_button(owner, '/quizzes/' ~ quiz.id, csrf) }}{% else %}—{% endif %}</dd>
-    <dt>bio سازنده</dt><dd class="pre">{{ owner.bio if owner and owner.bio else '—' }}</dd>
-    <dt>حد قبولی</dt><dd>{{ quiz.min_correct }} از {{ quiz.question_count }}</dd>
-    <dt>تلاش / قبولی</dt><dd>{{ quiz.attempts_count }} / {{ quiz.passes_count }}</dd>
-    <dt>کد لینک اشتراک</dt><dd dir="ltr">{{ ('q_' ~ quiz.share_code) if quiz.share_code else '—' }}</dd>
-    <dt>ساخته‌شده</dt><dd dir="ltr">{{ quiz.created_at.strftime('%Y-%m-%d %H:%M') if quiz.created_at }}</dd>
-  </dl>
-  <div class="actions">
-    {% macro qact(name, label, cls='') %}
-    <form method="post" action="/quizzes/{{ quiz.id }}/action" class="inline">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="action" value="{{ name }}">
-      <button class="{{ cls }}">{{ label }}</button>
-    </form>
-    {% endmacro %}
-    {% if quiz.status == QuizStatus.HIDDEN %}{{ qact('unhide', '👁 نمایش دوباره') }}{% elif quiz.status != QuizStatus.DELETED %}{{ qact('hide', '🚫 مخفی کردن') }}{% endif %}
-    {% if quiz.status != QuizStatus.DELETED %}{{ qact('delete', '🗑 حذف سؤال', 'danger') }}{% endif %}
-  </div>
-</section>
-
-<h2>پرسش‌ها و جواب‌های صاحب سؤال</h2>
-{% if questions %}
-<table>
-  <tr><th>#</th><th>پرسش</th><th>جواب درست</th></tr>
-  {% for x in questions %}<tr><td>{{ x.position }}</td><td class="pre">{{ x.text }}</td><td class="pre"><b>{{ x.answer }}</b></td></tr>{% endfor %}
-</table>
-{% else %}<p class="muted">پرسش‌های این سؤال حذف شده‌اند.</p>{% endif %}
-
-<h2>جواب‌های کاربران ({{ attempts|length }})</h2>
-{% for a, u in attempts %}
-<section class="card {{ 'revoked' if a.revoked_at }}">
-  <div class="row between">
-    <strong>
-      <a href="/users/{{ u.id }}" dir="ltr">{{ '@' ~ u.username if u.username else u.id }}</a> {{ SEX.get(u.sex or '', '') }} {% if u.is_banned %}🚫{% endif %}
-      — تلاش {{ a.attempt_no }} — {{ a.correct_count }}/{{ a.total }}
-      {% if a.revoked_at %}🚫 لغوشده{% elif a.passed %}✅ قبول{% else %}❌ رد{% endif %}
-      {% if a.user_hidden_at %}<small class="muted">· پاسخ‌دهنده حذفش کرده</small>{% endif %}
-      {% if a.owner_hidden_at %}<small class="muted">· سازنده حذفش کرده</small>{% endif %}
-      <small class="muted" dir="ltr">{{ a.created_at.strftime('%Y-%m-%d %H:%M') if a.created_at }}</small>
-    </strong>
-    <span class="actions-inline">
-    {{ ban_button(u, '/quizzes/' ~ quiz.id, csrf) }}
-    {% if not a.revoked_at %}
-    <form method="post" action="/attempts/{{ a.id }}/revoke" class="inline">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="back" value="/quizzes/{{ quiz.id }}">
-      <button class="small">لغو دسترسی</button>
-    </form>
-    {% endif %}
-    </span>
-  </div>
-  {% if a.answers %}
-  <table class="answers">
-    <tr><th>#</th><th>پرسش</th><th>جواب کاربر</th><th>داوری</th></tr>
-    {% for given in a.answers %}
-    <tr>
-      <td>{{ loop.index }}</td>
-      <td>{{ questions[loop.index0].text if loop.index0 < questions|length else '—' }}</td>
-      <td class="pre">{{ given }}</td>
-      <td>{{ '✅' if a.verdicts and a.verdicts[loop.index0] else '❌' }}</td>
-    </tr>
-    {% endfor %}
+  <div class="card-head"><h2>سؤال‌ها و جواب‌های سازنده</h2></div>
+  <table class="table">
+    <thead><tr><th>#</th><th>سؤال</th><th>جواب درست</th></tr></thead>
+    {% for x in questions %}<tr><td>{{ x.position|fa }}</td><td class="pre">{{ x.text }}</td><td class="pre"><b>{{ x.answer }}</b></td></tr>
+    {% else %}<tr><td colspan="3" class="empty">سؤالی ثبت نشده.</td></tr>{% endfor %}
   </table>
-  {% endif %}
 </section>
-{% else %}
-<p class="muted">هنوز کسی به این سؤال جواب نداده.</p>
-{% endfor %}
+
+<section class="card">
+  <div class="card-head"><h2>جواب‌های کاربران ({{ attempts|length|fa }})</h2></div>
+  {% for a, u in attempts %}
+  <article class="attempt {{ 'dim' if a.revoked_at }}" id="a{{ a.id }}">
+    <div class="attempt-head">
+      {{ user_chip(u) }}
+      <span class="muted">تلاش {{ a.attempt_no|fa }} · {{ a.created_at|jdt }}</span>
+      <span class="score {{ 'ok' if a.correct_count >= quiz.min_correct else 'no' }}">{{ a.correct_count|fa }}/{{ a.total|fa }}</span>
+      {{ attempt_result(a) }}
+      <span class="spacer"></span>
+      {{ ban_button(u, '/quizzes/' ~ quiz.id, csrf) }}
+      {{ revoke_button(a, '/quizzes/' ~ quiz.id, csrf) }}
+    </div>
+    {% if a.answers %}
+    <table class="table compact">
+      {% for given in a.answers %}
+      <tr><td class="w-num">{{ loop.index|fa }}</td>
+        <td class="muted">{{ questions[loop.index0].text if loop.index0 < questions|length else '—' }}</td>
+        <td class="pre">{{ given }}</td>
+        <td class="w-num">{{ '✅' if a.verdicts and a.verdicts[loop.index0] else '❌' }}</td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+  </article>
+  {% else %}<p class="empty">هنوز کسی به این کوییز جواب نداده.</p>{% endfor %}
+</section>
 {% endblock %}

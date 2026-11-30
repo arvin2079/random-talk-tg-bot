@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_ui.html" import sort_th, select, toolbar, pager, user_chip, attempt_result, revoke_button %}
+{% block title %}تلاش‌ها{% endblock %}
+{% block content %}
+{% set p = page.params %}
+<header class="page-head">
+  <h1>{{ '🔓 آشنایی‌ها' if p.filters.get('result') == 'passed' else '🎯 تلاش‌ها' }}</h1>
+  <span class="muted">چه کسی کوییزِ چه کسی را حل کرده · {{ page.total|fa }} مورد</span>
+</header>
+{% call toolbar(p, '/attempts', 'آیدی کاربر یا کوییز، یا @username (پاسخ‌دهنده یا سازنده)', ('quiz', 'user')) %}
+  {{ select('result', 'نتیجه', [('passed','✅ قبول (آشنایی)'),('failed','❌ رد'),('revoked','🚫 لغوشده'),('hidden','پنهان‌شده توسط کاربر')], p) }}
+  {{ select('period', 'بازه', [('1d','۲۴ ساعت'),('7d','۷ روز'),('30d','۳۰ روز'),('90d','۹۰ روز')], p) }}
+  {{ select('answerer_sex', 'جنسیت پاسخ‌دهنده', [('male','👨 آقا'),('female','👩 خانم')], p) }}
+  {{ select('owner_sex', 'جنسیت سازنده', [('male','👨 آقا'),('female','👩 خانم')], p) }}
+{% endcall %}
+{% if p.filters.get('quiz') or p.filters.get('user') %}
+<p class="chips-line">فیلتر:
+  {% if p.filters.get('quiz') %}<span class="badge">کوییز #{{ p.filters.quiz }}</span>{% endif %}
+  {% if p.filters.get('user') %}<span class="badge">کاربر {{ p.filters.user }}</span>{% endif %}
+  <a href="/attempts">حذف فیلتر</a></p>
+{% endif %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr>
+    {{ sort_th('زمان', 'date', p) }}<th>پاسخ‌دهنده</th><th></th><th>سازندهٔ کوییز</th>
+    {{ sort_th('کوییز', 'quiz', p) }}{{ sort_th('تلاش', 'no', p) }}{{ sort_th('امتیاز', 'score', p) }}<th>نتیجه</th><th></th>
+  </tr></thead>
+  <tbody>
+  {% for r in page.rows %}{% set a = r.Attempt %}
+  <tr class="{{ 'dim' if a.revoked_at }}">
+    <td class="nowrap">{{ a.created_at|jdt }}<br><small class="muted">{{ a.created_at|ago }}</small></td>
+    <td>{{ user_chip(r[1]) }}</td><td class="arrow-cell">←</td><td>{{ user_chip(r[2]) }}</td>
+    <td><a href="/quizzes/{{ a.quiz_id }}">#{{ a.quiz_id }}</a></td>
+    <td>{{ a.attempt_no|fa }}</td>
+    <td><span class="score {{ 'ok' if a.correct_count >= r.Quiz.min_correct else 'no' }}">{{ a.correct_count|fa }}/{{ a.total|fa }}</span>
+      <small class="muted">حد {{ r.Quiz.min_correct|fa }}</small></td>
+    <td>{{ attempt_result(a) }}</td>
+    <td class="nowrap"><a class="btn ghost small" href="/quizzes/{{ a.quiz_id }}#a{{ a.id }}">جزئیات</a>
+      {{ revoke_button(a, '/attempts' ~ qs(p), csrf) }}</td>
+  </tr>
+  {% else %}<tr><td colspan="9" class="empty">موردی پیدا نشد.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+{{ pager(page, '/attempts') }}
+{% endblock %}

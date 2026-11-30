@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from redis.asyncio import Redis
-from sqlalchemy import desc, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
@@ -26,11 +26,13 @@ from bot.repo import attempts as attempt_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo import reports as report_repo
 from bot.repo.settings import SPECS, RuntimeSettings, SettingError
-from bot.repo.users import count_referrals, find_user
 from bot.services import broadcast, moderation, stats
 from bot.services.alerts import Alerter
 from bot.services.limits import Clock
 from bot.services.required_chats import ChatError, add_chat, reset_membership_cache
+from dashboard import listing, queries
+from dashboard.fmt import Formatter
+from dashboard.fmt import fa as fa_digits
 from dashboard.security import LoginGuard, LoginResult, Session, SessionStore, csrf_ok, verify_password_async
 
 log = logging.getLogger("dashboard")
@@ -71,7 +73,7 @@ class SecurityHeaders(BaseHTTPMiddleware):
         resp = await call_next(request)
         h = resp.headers
         h["Content-Security-Policy"] = (
-            "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
+            "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; form-action 'self'; "
             "frame-ancestors 'none'; base-uri 'none'"
         )
         h["X-Frame-Options"] = "DENY"
@@ -89,16 +91,21 @@ class NeedLogin(Exception):
     pass
 
 
-def create_app(config: DashboardConfig) -> FastAPI:
+def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -> FastAPI:
+    """deps (tests only) may provide ready-made "redis", "sm" and "bot" instead of connecting."""
     state: dict[str, Any] = {}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        redis = Redis.from_url(config.redis_url.get_secret_value(), decode_responses=True)
-        await redis.ping()
-        engine = make_engine(config.database_url.get_secret_value())
-        sm = make_sessionmaker(engine)
-        bot = Bot(config.bot_token.get_secret_value())
+        engine = None
+        if deps:
+            redis, sm, bot = deps["redis"], deps["sm"], deps["bot"]
+        else:
+            redis = Redis.from_url(config.redis_url.get_secret_value(), decode_responses=True)
+            await redis.ping()
+            engine = make_engine(config.database_url.get_secret_value())
+            sm = make_sessionmaker(engine)
+            bot = Bot(config.bot_token.get_secret_value())
         state.update(
             redis=redis,
             sm=sm,
@@ -115,9 +122,10 @@ def create_app(config: DashboardConfig) -> FastAPI:
             tasks=set(),
         )
         yield
-        await bot.session.close()
-        await redis.aclose()
-        await engine.dispose()
+        if engine is not None:
+            await bot.session.close()
+            await redis.aclose()
+            await engine.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(SecurityHeaders)
@@ -172,7 +180,7 @@ def create_app(config: DashboardConfig) -> FastAPI:
 
     def safe_back(raw: str, default: str) -> str:
         """Only redirect back to our own dashboard pages (no open redirect)."""
-        allowed = ("/quizzes", "/users", "/reports")
+        allowed = ("/quizzes", "/users", "/reports", "/attempts")
         if raw.startswith(allowed) and "//" not in raw and "\\" not in raw and len(raw) < 200:
             return raw
         return default
@@ -253,7 +261,13 @@ def create_app(config: DashboardConfig) -> FastAPI:
         sess = await auth(request)
         async with db()() as s:
             data = await stats.collect(s, state["redis"], state["clock"].day_key())
-        return render(request, "home.html", sess, stats=data, nav="home")
+            days = await queries.activity(s, config.timezone)
+            top = await queries.top_users(s)
+            recent = await queries.recent_attempts(s)
+        peak = max([max(d["signups"], d["attempts"], d["passes"]) for d in days] + [1])
+        return render(
+            request, "home.html", sess, stats=data, days=days, peak=peak, top=top, recent=recent, nav="home"
+        )
 
     # ------------------------------------------------------------ required chats
     @app.get("/chats", response_class=HTMLResponse)
@@ -306,37 +320,67 @@ def create_app(config: DashboardConfig) -> FastAPI:
         return redirect("/settings", "saved")
 
     # ------------------------------------------------------------ users
+    def csv_response(name: str, header: list[str], rows: list[list[Any]]) -> Response:
+        return Response(
+            listing.to_csv(header, rows),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="gapquiz-{name}.csv"'},
+        )
+
+    def want_csv(request: Request, p: listing.ListParams) -> bool:
+        if request.query_params.get("export") == "csv":
+            p.page, p.per = 1, listing.MAX_CSV_ROWS
+            return True
+        return False
+
     @app.get("/users", response_class=HTMLResponse)
     async def users(request: Request) -> Response:
         sess = await auth(request)
-        q = request.query_params.get("q", "").strip()[:64]
+        p = listing.parse_params(
+            request.query_params,
+            sorts=queries.USER_SORTS,
+            default_sort="created",
+            filters=queries.USER_FILTERS,
+        )
+        export = want_csv(request, p)
         async with db()() as s:
-            if q:
-                u = await find_user(s, q)
-                if u is None:
-                    return redirect("/users", "user_not_found")
-                return redirect(f"/users/{u.id}")
-            recent = (await s.execute(select(User).order_by(desc(User.created_at)).limit(30))).scalars().all()
-        return render(request, "users.html", sess, users=recent, nav="users")
+            page = await queries.list_users(s, p)
+        if export:
+            return csv_response(
+                "users",
+                ["id", "username", "name", "sex", "pref", "points", "quizzes", "attempts", "passes",
+                 "received", "referrals", "open_reports", "banned", "deleted", "created", "last_seen", "bio"],
+                [[r.User.id, r.User.username, r.User.first_name, r.User.sex, r.User.see_pref, r.User.points,
+                  r.quizzes, r.attempts, r.passes, r.received, r.refs, r.reports, r.User.is_banned,
+                  r.User.deleted_at, r.User.created_at, r.User.last_seen_at, r.User.bio] for r in page.rows],
+            )  # fmt: skip
+        return render(request, "users.html", sess, page=page, nav="users")
 
     @app.get("/users/{user_id}", response_class=HTMLResponse)
     async def user_page(request: Request, user_id: int) -> Response:
         sess = await auth(request)
         async with db()() as s:
-            u = await s.get(User, user_id)
-            if u is None:
+            detail = await queries.user_detail(s, user_id)
+            if detail is None:
                 return redirect("/users", "user_not_found")
-            quizzes = await quiz_repo.list_owned(s, u.id)
+            quizzes = await quiz_repo.list_owned(s, user_id)
             questions = {q.id: await quiz_repo.get_questions(s, q.id) for q in quizzes}
-            ctx = {
-                "u": u,
-                "quizzes": quizzes,
-                "questions": questions,
-                "refs": await count_referrals(s, u.id),
-                "reports": await report_repo.reasons_for(s, u.id),
-                "answered": await attempt_repo.by_user(s, u.id),
-            }
-        return render(request, "user.html", sess, nav="users", S=S, **ctx)
+            made = await queries.list_attempts(
+                s, listing.ListParams(sort="date", per=100, filters={"user": str(user_id)})
+            )
+            reasons = await report_repo.reasons_for(s, user_id)
+        return render(
+            request,
+            "user.html",
+            sess,
+            nav="users",
+            S=S,
+            quizzes=quizzes,
+            questions=questions,
+            attempts=made,
+            reports=reasons,
+            **detail,
+        )
 
     @app.post("/users/{user_id}/action")
     async def user_action(request: Request, user_id: int) -> Response:
@@ -371,12 +415,26 @@ def create_app(config: DashboardConfig) -> FastAPI:
     @app.get("/reports", response_class=HTMLResponse)
     async def reports(request: Request) -> Response:
         sess = await auth(request)
+        p = listing.parse_params(
+            request.query_params,
+            sorts=queries.REPORT_SORTS,
+            default_sort="date",
+            filters=queries.REPORT_FILTERS,
+        )
+        if not request.query_params.get("status") and "status" not in request.query_params:
+            p.filters.setdefault("status", "open")
+        export = want_csv(request, p)
         async with db()() as s:
-            rows = await report_repo.open_grouped(s, limit=50)
-            items = [
-                (tid, n, await report_repo.reasons_for(s, tid), await s.get(User, tid)) for tid, n in rows
-            ]
-        return render(request, "reports.html", sess, items=items, reasons=S.REPORT_REASONS, nav="reports")
+            page = await queries.list_reports(s, p)
+        if export:
+            return csv_response(
+                "reports",
+                ["id", "date", "reporter_id", "reporter", "target_id", "target", "reason", "status"],
+                [[r.Report.id, r.Report.created_at, r.Report.reporter_id, r[1].username if r[1] else None,
+                  r.Report.target_id, r[2].username if r[2] else None, r.Report.reason, r.Report.status]
+                 for r in page.rows],
+            )  # fmt: skip
+        return render(request, "reports.html", sess, page=page, reasons=S.REPORT_REASONS, nav="reports")
 
     # ------------------------------------------------------------ broadcast
     @app.get("/broadcast", response_class=HTMLResponse)
@@ -407,35 +465,52 @@ def create_app(config: DashboardConfig) -> FastAPI:
         task.add_done_callback(state["tasks"].discard)
         return redirect("/broadcast", "bc_started")
 
-    # ------------------------------------------------------------ quizzes, answers, revoke
-    page_size = 30
-
+    # ------------------------------------------------------------ quizzes, attempts, revoke
     @app.get("/quizzes", response_class=HTMLResponse)
     async def quizzes(request: Request) -> Response:
         sess = await auth(request)
-        status = request.query_params.get("status", "")
-        if status not in ("", *S.STATUS):
-            status = ""
-        page_raw = request.query_params.get("page", "1")
-        page = max(int(page_raw), 1) if page_raw.isdigit() else 1
-        q = request.query_params.get("q", "").strip().lstrip("#")
-        if q.isdigit():
-            return redirect(f"/quizzes/{int(q)}")
-        async with db()() as s:
-            rows, total = await quiz_repo.admin_list(
-                s, status=status or None, offset=(page - 1) * page_size, limit=page_size
-            )
-        return render(
-            request,
-            "quizzes.html",
-            sess,
-            rows=rows,
-            total=total,
-            page=page,
-            pages=max((total + page_size - 1) // page_size, 1),
-            status=status,
-            nav="quizzes",
+        p = listing.parse_params(
+            request.query_params, sorts=queries.QUIZ_SORTS, default_sort="id", filters=queries.QUIZ_FILTERS
         )
+        export = want_csv(request, p)
+        async with db()() as s:
+            page = await queries.list_quizzes(s, p)
+        if export:
+            return csv_response(
+                "quizzes",
+                ["id", "owner_id", "owner", "status", "questions", "min_correct", "attempts", "passes",
+                 "pass_rate", "share_code", "created"],
+                [[r.Quiz.id, r.User.id, r.User.username, r.Quiz.status, r.Quiz.question_count,
+                  r.Quiz.min_correct, r.Quiz.attempts_count, r.Quiz.passes_count,
+                  round(r.rate, 3) if r.rate is not None else None, r.Quiz.share_code, r.Quiz.created_at]
+                 for r in page.rows],
+            )  # fmt: skip
+        return render(request, "quizzes.html", sess, page=page, nav="quizzes")
+
+    @app.get("/attempts", response_class=HTMLResponse)
+    async def attempts(request: Request) -> Response:
+        sess = await auth(request)
+        p = listing.parse_params(
+            request.query_params,
+            sorts=queries.ATTEMPT_SORTS,
+            default_sort="date",
+            filters=queries.ATTEMPT_FILTERS,
+        )
+        export = want_csv(request, p)
+        async with db()() as s:
+            page = await queries.list_attempts(s, p)
+        if export:
+            return csv_response(
+                "attempts",
+                ["id", "date", "quiz_id", "attempt_no", "answerer_id", "answerer", "owner_id", "owner",
+                 "correct", "total", "min_correct", "passed", "revoked", "answers", "verdicts"],
+                [[r.Attempt.id, r.Attempt.created_at, r.Attempt.quiz_id, r.Attempt.attempt_no, r[1].id,
+                  r[1].username, r[2].id, r[2].username, r.Attempt.correct_count, r.Attempt.total,
+                  r.Quiz.min_correct, r.Attempt.passed, r.Attempt.revoked_at, r.Attempt.answers,
+                  r.Attempt.verdicts] for r in page.rows],
+            )  # fmt: skip
+        nav = "connections" if p.filters.get("result") == "passed" and len(p.filters) == 1 else "attempts"
+        return render(request, "attempts.html", sess, page=page, nav=nav)
 
     @app.get("/quizzes/{quiz_id}", response_class=HTMLResponse)
     async def quiz_page(request: Request, quiz_id: int) -> Response:
@@ -489,7 +564,16 @@ def create_app(config: DashboardConfig) -> FastAPI:
         return redirect(back, "revoked")
 
     # Template helpers
+    f = Formatter(config.timezone)
     templates.env.globals.update(
-        STATUS=S.STATUS, SEX=S.SEX_ICON, PREF=S.PREF_LABEL, QuizStatus=QuizStatus, Sex=Sex
+        STATUS=S.STATUS,
+        SEX=S.SEX_ICON,
+        PREF=S.PREF_LABEL,
+        REASONS=S.REPORT_REASONS,
+        QuizStatus=QuizStatus,
+        Sex=Sex,
+        qs=listing.query_string,
+        PER_PAGE=listing.PER_PAGE_OPTIONS,
     )
+    templates.env.filters.update(jdate=f.jdate, jdt=f.jdatetime, jlong=f.jlong, ago=f.ago, fa=fa_digits)
     return app

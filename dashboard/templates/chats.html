@@ -1,32 +1,26 @@
 {% extends "base.html" %}
 {% block title %}کانال‌های اجباری{% endblock %}
 {% block content %}
-<h1>کانال/گروه‌های اجباری</h1>
-<p class="muted">کاربران قبل از استفاده از ربات باید در همه‌ی این‌ها عضو باشند. ربات باید در هرکدام <b>ادمین</b> باشد.</p>
-<table>
-  <tr><th>عنوان</th><th>آیدی</th><th>لینک دعوت</th><th></th></tr>
-  {% for c in chats %}
-  <tr>
-    <td>{{ c.title }}</td>
-    <td dir="ltr">{{ c.chat_id }}</td>
-    <td dir="ltr">{{ c.invite_link or '—' }}</td>
-    <td>
-      <form method="post" action="/chats/{{ c.chat_id }}/delete" class="inline">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button class="danger">حذف</button>
-      </form>
-    </td>
-  </tr>
-  {% else %}
-  <tr><td colspan="4" class="muted">هیچ کانال/گروه اجباری‌ای تعریف نشده.</td></tr>
-  {% endfor %}
-</table>
+<header class="page-head"><h1>📢 کانال‌ها و گروه‌های اجباری</h1>
+  <span class="muted">کاربران قبل از استفاده باید عضو همهٔ این‌ها باشند؛ ربات باید در هرکدام <b>ادمین</b> باشد.</span></header>
 <section class="card">
-  <h2>افزودن</h2>
-  <form method="post" action="/chats/add" class="row">
+  <div class="card-head"><h2>افزودن</h2></div>
+  <form method="post" action="/chats/add" class="toolbar">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input name="ref" required maxlength="128" placeholder="@channel یا -100123... یا لینک t.me" dir="ltr">
-    <button>افزودن</button>
+    <label class="field grow"><span>آیدی کانال/گروه</span>
+      <input name="ref" required maxlength="128" placeholder="@channel یا ‎-100123…‎ یا لینک t.me" dir="ltr"></label>
+    <div class="toolbar-actions"><button>➕ افزودن</button></div>
   </form>
 </section>
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th>عنوان</th><th>آیدی</th><th>لینک دعوت</th><th>افزوده‌شده</th><th></th></tr></thead>
+  {% for c in chats %}
+  <tr><td><b>{{ c.title }}</b></td><td class="mono" dir="ltr">{{ c.chat_id }}</td>
+    <td dir="ltr" class="mono">{{ c.invite_link or '—' }}</td><td>{{ c.added_at|jdate }}</td>
+    <td><form method="post" action="/chats/{{ c.chat_id }}/delete" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="small danger">حذف</button></form></td></tr>
+  {% else %}<tr><td colspan="5" class="empty">هیچ کانال یا گروه اجباری‌ای تعریف نشده.</td></tr>{% endfor %}
+</table>
+</div>
 {% endblock %}

@@ -1,35 +1,36 @@
 {% extends "base.html" %}
-{% block title %}سؤال‌ها{% endblock %}
+{% from "_ui.html" import sort_th, select, toolbar, pager, user_chip, quiz_status %}
+{% block title %}کوییزها{% endblock %}
 {% block content %}
-<h1>سؤال‌ها <small class="muted">({{ total }})</small></h1>
-<form method="get" action="/quizzes" class="row card">
-  <input name="q" maxlength="20" placeholder="شماره سؤال (مثلاً 12)" dir="ltr">
-  <select name="status">
-    <option value="" {{ 'selected' if not status }}>همه (به‌جز حذف‌شده)</option>
-    {% for key, label in STATUS.items() %}<option value="{{ key }}" {{ 'selected' if status == key }}>{{ label }}</option>{% endfor %}
-  </select>
-  <button>نمایش</button>
-</form>
-<table>
-  <tr><th>#</th><th>صاحب</th><th>پرسش‌ها</th><th>حد قبولی</th><th>تلاش / قبولی</th><th>وضعیت</th></tr>
-  {% for q, o in rows %}
+{% set p = page.params %}
+<header class="page-head"><h1>🧩 کوییزها</h1><span class="muted">{{ page.total|fa }} کوییز</span></header>
+{% call toolbar(p, '/quizzes', 'شمارهٔ کوییز، آیدی/یوزرنیم سازنده، کد لینک، یا متن سؤال و جواب', ('owner',)) %}
+  {{ select('status', 'وضعیت', [('active','🟢 فعال'),('paused','⏸ متوقف'),('hidden','🚫 مخفی'),('deleted','🗑 حذف‌شده')], p) }}
+  {{ select('owner_sex', 'جنسیت سازنده', [('male','👨 آقا'),('female','👩 خانم')], p) }}
+{% endcall %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr>
+    {{ sort_th('#', 'id', p) }}<th>سازنده</th>{{ sort_th('سؤال‌ها', 'questions', p) }}{{ sort_th('حد قبولی', 'k', p) }}
+    {{ sort_th('تلاش', 'attempts', p) }}{{ sort_th('قبولی', 'passes', p) }}{{ sort_th('نرخ قبولی', 'rate', p) }}
+    <th>وضعیت</th>{{ sort_th('ساخته‌شده', 'created', p) }}<th></th>
+  </tr></thead>
+  <tbody>
+  {% for r in page.rows %}{% set q = r.Quiz %}
   <tr>
-    <td><a href="/quizzes/{{ q.id }}">#{{ q.id }}</a></td>
-    <td><a href="/users/{{ o.id }}" dir="ltr">{{ '@' ~ o.username if o.username else o.id }}</a> {{ SEX.get(o.sex or '', '') }}</td>
-    <td>{{ q.question_count }}</td>
-    <td>{{ q.min_correct }}</td>
-    <td>{{ q.attempts_count }} / {{ q.passes_count }}</td>
-    <td>{{ STATUS.get(q.status, q.status) }}</td>
+    <td class="mono"><a href="/quizzes/{{ q.id }}">#{{ q.id }}</a></td>
+    <td>{{ user_chip(r.User) }}</td>
+    <td>{{ q.question_count|fa }}</td><td>{{ q.min_correct|fa }}</td>
+    <td><a href="/attempts?quiz={{ q.id }}">{{ q.attempts_count|fa }}</a></td>
+    <td><a href="/attempts?quiz={{ q.id }}&result=passed">{{ q.passes_count|fa }}</a></td>
+    <td>{% if r.rate is not none %}<div class="meter"><i class="w{{ (r.rate * 100)|round|int }}"></i></div><small>{{ ((r.rate * 100)|round|int)|fa }}٪</small>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td>{{ quiz_status(q.status) }}</td>
+    <td class="nowrap">{{ q.created_at|jdate }}</td>
+    <td><a class="btn ghost small" href="/quizzes/{{ q.id }}">جزئیات</a></td>
   </tr>
-  {% else %}
-  <tr><td colspan="6" class="muted">سؤالی پیدا نشد.</td></tr>
-  {% endfor %}
+  {% else %}<tr><td colspan="10" class="empty">کوییزی پیدا نشد.</td></tr>{% endfor %}
+  </tbody>
 </table>
-{% if pages > 1 %}
-<nav class="pager">
-  {% if page > 1 %}<a href="/quizzes?status={{ status }}&page={{ page - 1 }}">→ قبلی</a>{% endif %}
-  <span>صفحه {{ page }} از {{ pages }}</span>
-  {% if page < pages %}<a href="/quizzes?status={{ status }}&page={{ page + 1 }}">بعدی ←</a>{% endif %}
-</nav>
-{% endif %}
+</div>
+{{ pager(page, '/quizzes') }}
 {% endblock %}

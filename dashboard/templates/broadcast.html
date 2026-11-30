@@ -1,15 +1,15 @@
 {% extends "base.html" %}
 {% block title %}پیام همگانی{% endblock %}
 {% block content %}
-<h1>پیام همگانی</h1>
+<header class="page-head"><h1>📨 پیام همگانی</h1><span class="muted">برای {{ recipients|fa }} کاربر فعال ارسال می‌شود.</span></header>
 {% if running %}<div class="flash">⏳ یک ارسال همگانی در حال اجراست…</div>{% endif %}
-{% if last %}<p class="muted">آخرین ارسال: ✅ {{ last.ok }} موفق · 🚫 {{ last.failed }} ناموفق</p>{% endif %}
+{% if last %}<div class="kpis"><div class="kpi"><span>آخرین ارسال: موفق</span><b>{{ last.ok|fa }}</b></div>
+  <div class="kpi"><span>آخرین ارسال: ناموفق</span><b>{{ last.failed|fa }}</b></div></div>{% endif %}
 <form method="post" action="/broadcast" class="card">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <label>متن پیام (متن ساده، حداکثر ۴۰۰۰ کاراکتر)
-    <textarea name="text" required maxlength="4000" rows="8"></textarea>
-  </label>
-  <label class="check"><input type="checkbox" name="confirm" value="yes" required> ارسال برای {{ recipients }} کاربر را تأیید می‌کنم</label>
-  <button {{ 'disabled' if running }}>ارسال</button>
+  <label class="field"><span>متن پیام (متن ساده، حداکثر ۴۰۰۰ حرف)</span>
+    <textarea name="text" required maxlength="4000" rows="8"></textarea></label>
+  <label class="check"><input type="checkbox" name="confirm" value="yes" required> ارسال برای {{ recipients|fa }} کاربر را تأیید می‌کنم</label>
+  <div class="actions"><button {{ 'disabled' if running }}>📨 ارسال</button></div>
 </form>
 {% endblock %}

@@ -1,0 +1,89 @@
+{# Reusable dashboard components #}
+
+{% macro sort_th(label, key, p, cls='') -%}
+  {%- set active = p.sort == key -%}
+  {%- set next_dir = 'asc' if active and p.dir == 'desc' else 'desc' -%}
+  <th class="{{ cls }}"><a class="sort {{ 'active' if active }}" href="{{ qs(p, sort=key, dir=next_dir, page=1) }}">{{ label }}
+    <span class="arrow">{% if active %}{{ '▼' if p.dir == 'desc' else '▲' }}{% else %}⇅{% endif %}</span></a></th>
+{%- endmacro %}
+
+{% macro select(name, label, options, p) -%}
+  <label class="field"><span>{{ label }}</span>
+    <select name="{{ name }}">
+      <option value="">همه</option>
+      {% for value, text in options %}<option value="{{ value }}" {{ 'selected' if p.filters.get(name) == value }}>{{ text }}</option>{% endfor %}
+    </select>
+  </label>
+{%- endmacro %}
+
+{% macro toolbar(p, action, placeholder, extra_hidden=()) -%}
+  <form method="get" action="{{ action }}" class="toolbar">
+    <label class="field grow"><span>جستجو</span>
+      <input name="q" value="{{ p.q }}" maxlength="100" placeholder="{{ placeholder }}">
+    </label>
+    {{ caller() }}
+    <input type="hidden" name="sort" value="{{ p.sort }}"><input type="hidden" name="dir" value="{{ p.dir }}">
+    <input type="hidden" name="per" value="{{ p.per }}">
+    {% for k in extra_hidden %}{% if p.filters.get(k) %}<input type="hidden" name="{{ k }}" value="{{ p.filters[k] }}">{% endif %}{% endfor %}
+    <div class="toolbar-actions">
+      <button>🔍 اعمال</button>
+      <a class="btn ghost" href="{{ action }}">پاک کردن</a>
+    </div>
+  </form>
+{%- endmacro %}
+
+{% macro pager(page, base) -%}
+  {%- set p = page.params -%}
+  <div class="pager">
+    <span class="muted">{{ page.total|fa }} نتیجه · صفحهٔ {{ p.page|fa }} از {{ page.pages|fa }}</span>
+    <span class="pages">
+      {% if p.page > 1 %}<a class="btn ghost small" href="{{ base }}{{ qs(p, page=p.page - 1) }}">→ قبلی</a>{% endif %}
+      {% if p.page < page.pages %}<a class="btn ghost small" href="{{ base }}{{ qs(p, page=p.page + 1) }}">بعدی ←</a>{% endif %}
+    </span>
+    <span class="per">در هر صفحه:
+      {% for n in PER_PAGE %}<a class="{{ 'on' if p.per == n }}" href="{{ base }}{{ qs(p, per=n, page=1) }}">{{ n|fa }}</a>{% endfor %}
+    </span>
+    <a class="btn ghost small" href="{{ base }}{{ qs(p, export='csv', page=1) }}">⬇︎ خروجی CSV</a>
+  </div>
+{%- endmacro %}
+
+{% macro user_chip(u, small=False) -%}
+  {%- if u -%}
+  <a class="chip {{ 'small' if small }}" href="/users/{{ u.id }}">
+    <span class="avatar {{ u.sex or 'none' }}">{{ (u.first_name or u.username or '?')[:1] }}</span>
+    <span class="who"><b dir="ltr">{{ '@' ~ u.username if u.username else u.id }}</b>
+      {% if not small %}<small>{{ SEX.get(u.sex or '', '—') }}{% if u.first_name %} · {{ u.first_name }}{% endif %}</small>{% endif %}</span>
+    {% if u.is_banned %}<span class="badge red">بن</span>{% endif %}
+    {% if u.deleted_at %}<span class="badge gray">حذف‌شده</span>{% endif %}
+  </a>
+  {%- else -%}<span class="muted">—</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro quiz_status(status) -%}
+  {%- set color = {'active': 'green', 'paused': 'amber', 'hidden': 'red', 'deleted': 'gray'}.get(status, 'gray') -%}
+  <span class="badge {{ color }}">{{ STATUS.get(status, status) }}</span>
+{%- endmacro %}
+
+{% macro attempt_result(a) -%}
+  {% if a.revoked_at %}<span class="badge gray">🚫 لغوشده</span>
+  {% elif a.passed %}<span class="badge green">✅ قبول</span>
+  {% else %}<span class="badge red">❌ رد</span>{% endif %}
+  {% if a.user_hidden_at or a.owner_hidden_at %}<span class="badge gray" title="از فهرست آشنایی‌ها حذف شده">پنهان</span>{% endif %}
+{%- endmacro %}
+
+{% macro ban_button(user, back, csrf) -%}
+<form method="post" action="/users/{{ user.id }}/action" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+  {% if user.is_banned %}<input type="hidden" name="action" value="unban"><button class="small ghost">♻️ رفع بن</button>
+  {% else %}<input type="hidden" name="action" value="ban"><button class="small danger">🔨 بن</button>{% endif %}
+</form>
+{%- endmacro %}
+
+{% macro revoke_button(a, back, csrf) -%}
+{% if not a.revoked_at %}
+<form method="post" action="/attempts/{{ a.id }}/revoke" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}">
+  <button class="small ghost danger-text">لغو دسترسی</button>
+</form>
+{% endif %}
+{%- endmacro %}

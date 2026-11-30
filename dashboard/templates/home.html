@@ -1,16 +1,55 @@
 {% extends "base.html" %}
-{% block title %}آمار{% endblock %}
+{% from "_ui.html" import user_chip, attempt_result %}
+{% block title %}نمای کلی{% endblock %}
 {% block content %}
-<h1>آمار</h1>
-<div class="grid">
-  <div class="stat"><span>کاربران</span><b>{{ stats.users }}</b><small>۲۴ ساعت اخیر: {{ stats.users_today }}</small></div>
-  <div class="stat"><span>ثبت‌نام کامل</span><b>{{ stats.onboarded }}</b><small>👨 {{ stats.male }} · 👩 {{ stats.female }}</small></div>
-  <div class="stat"><span>سؤال‌های فعال</span><b>{{ stats.active_quizzes }}</b><small>مخفی: {{ stats.hidden_quizzes }}</small></div>
-  <div class="stat"><span>تلاش‌ها</span><b>{{ stats.attempts }}</b><small>۲۴ ساعت اخیر: {{ stats.attempts_today }}</small></div>
-  <div class="stat"><span>قبولی‌ها (آشنایی)</span><b>{{ stats.passes }}</b><small>۲۴ ساعت اخیر: {{ stats.passes_today }}</small></div>
-  <div class="stat"><span>ذخیره‌شده‌ها</span><b>{{ stats.bookmarks }}</b></div>
-  <div class="stat"><span>گزارش‌های باز</span><b>{{ stats.open_reports }}</b><small><a href="/reports">بررسی</a></small></div>
-  <div class="stat"><span>بن‌شده</span><b>{{ stats.banned }}</b><small>ربات را بلاک کرده: {{ stats.bot_blocked }}</small></div>
-  <div class="stat"><span>درخواست‌های AI امروز</span><b>{{ stats.ai_calls_today }}</b></div>
+<header class="page-head"><h1>📊 نمای کلی</h1><span class="muted">آمار لحظه‌ای ربات</span></header>
+
+<div class="kpis">
+  <a class="kpi" href="/users"><span>کاربران</span><b>{{ stats.users|fa }}</b><small>+{{ stats.users_today|fa }} در ۲۴ ساعت</small></a>
+  <a class="kpi" href="/users?status=active"><span>ثبت‌نام کامل</span><b>{{ stats.onboarded|fa }}</b><small>👨 {{ stats.male|fa }} · 👩 {{ stats.female|fa }}</small></a>
+  <a class="kpi" href="/quizzes?status=active"><span>کوییزهای فعال</span><b>{{ stats.active_quizzes|fa }}</b><small>مخفی: {{ stats.hidden_quizzes|fa }}</small></a>
+  <a class="kpi" href="/attempts"><span>تلاش‌ها</span><b>{{ stats.attempts|fa }}</b><small>+{{ stats.attempts_today|fa }} در ۲۴ ساعت</small></a>
+  <a class="kpi accent" href="/attempts?result=passed"><span>آشنایی‌ها</span><b>{{ stats.passes|fa }}</b><small>+{{ stats.passes_today|fa }} در ۲۴ ساعت</small></a>
+  <a class="kpi" href="/reports"><span>گزارش‌های باز</span><b>{{ stats.open_reports|fa }}</b><small>بن‌شده: {{ stats.banned|fa }}</small></a>
+  <div class="kpi"><span>ذخیره‌شده‌ها</span><b>{{ stats.bookmarks|fa }}</b><small>ربات را بلاک کرده: {{ stats.bot_blocked|fa }}</small></div>
+  <div class="kpi"><span>درخواست‌های AI امروز</span><b>{{ stats.ai_calls_today|fa }}</b><small>سقف در تنظیمات</small></div>
+</div>
+
+<section class="card">
+  <div class="card-head"><h2>فعالیت ۱۴ روز اخیر</h2>
+    <span class="legend"><i class="dot s"></i>ثبت‌نام <i class="dot a"></i>تلاش <i class="dot p"></i>آشنایی</span></div>
+  <div class="chart">
+    {% for d in days %}
+    <div class="col" title="{{ d.day|jlong }}: ثبت‌نام {{ d.signups }}، تلاش {{ d.attempts }}، آشنایی {{ d.passes }}">
+      <div class="bars">
+        <i class="bar s h{{ ((d.signups * 100 / peak)|round(0, 'ceil'))|int }}"></i>
+        <i class="bar a h{{ ((d.attempts * 100 / peak)|round(0, 'ceil'))|int }}"></i>
+        <i class="bar p h{{ ((d.passes * 100 / peak)|round(0, 'ceil'))|int }}"></i>
+      </div>
+      <small>{{ d.day|jlong }}</small>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<div class="grid2">
+  <section class="card">
+    <div class="card-head"><h2>آخرین تلاش‌ها</h2><a href="/attempts">همه ←</a></div>
+    <div class="table-wrap flat">
+    <table class="table compact nowrap-cells">
+      {% for a, ans, own in recent %}
+      <tr><td>{{ user_chip(ans, True) }}</td><td class="arrow-cell">←</td><td>{{ user_chip(own, True) }}</td>
+        <td><a href="/quizzes/{{ a.quiz_id }}#a{{ a.id }}">#{{ a.quiz_id }}</a></td><td>{{ attempt_result(a) }}</td><td class="muted">{{ a.created_at|ago }}</td></tr>
+      {% else %}<tr><td class="empty">هنوز تلاشی ثبت نشده.</td></tr>{% endfor %}
+    </table>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>برترین‌ها</h2></div>
+    <h3 class="sub">بیشترین آشنایی (پاسخ‌دهنده)</h3>
+    <ol class="rank">{% for r in top.unlockers %}<li>{{ user_chip(r.User, True) }}<b>{{ r.v|fa }}</b></li>{% else %}<li class="muted">—</li>{% endfor %}</ol>
+    <h3 class="sub">کوییزهای پرتلاش (سازنده)</h3>
+    <ol class="rank">{% for r in top.makers %}<li>{{ user_chip(r.User, True) }}<b>{{ r.v|fa }}</b></li>{% else %}<li class="muted">—</li>{% endfor %}</ol>
+  </section>
 </div>
 {% endblock %}
