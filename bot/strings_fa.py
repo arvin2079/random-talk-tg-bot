@@ -18,6 +18,7 @@ BTN_INVITE = "🎁 دعوت دوستان"
 BTN_TOP = "🏆 برترین‌ها"
 BTN_BOOKMARKS = "🔖 ذخیره‌ها"
 BTN_HISTORY = "📜 تاریخچه"
+BTN_COMPLETE_PROFILE = "✨ تکمیل پروفایل"
 
 # ---------- generic ----------
 GENERIC_ERROR = "😕 مشکلی پیش آمد؛ لطفاً چند لحظهٔ دیگر دوباره امتحان کن."
@@ -304,6 +305,13 @@ BTN_ALL_PROVINCES = "🌍 همهٔ استان‌ها"
 BTN_DONE = "✅ تأیید"
 NO_PROVINCE = "تعیین نشده"
 PROVINCE_UPDATED = "✅ استان به‌روز شد."
+COMPLETE_PROFILE_ASK = (
+    "✨ <b>تکمیل پروفایل</b>\n\n"
+    "📍 استان محل زندگی‌ات را انتخاب کن تا روی کارت کوییزت نشان داده شود "
+    "و کسانی که دنبال هم‌استانی هستند پیدایت کنند.\n"
+    "این کار اختیاری است؛ هر وقت خواستی می‌توانی برگردی."
+)
+COMPLETE_PROFILE_DONE = "🎉 پروفایلت کامل شد. ممنون!"
 SEE_PROVINCES_UPDATED = "✅ فیلتر استان ذخیره شد."
 BTN_DELETE_ACCOUNT = "🗑 حذف حساب"
 BIO_UPDATED = "✅ bio به‌روز شد."

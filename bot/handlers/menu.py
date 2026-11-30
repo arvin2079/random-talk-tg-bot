@@ -14,8 +14,8 @@ from bot.db.models import Attempt, User
 from bot.handlers.play import daily_limit, deal, show_bookmarks, show_history
 from bot.handlers.quiz_create import begin_create
 from bot.handlers.quiz_mine import show_list
-from bot.keyboards.callbacks import UnlockCb
-from bot.keyboards.main import main_menu, profile_kb
+from bot.keyboards.callbacks import ProfileCb, UnlockCb
+from bot.keyboards.main import main_menu, profile_incomplete, profile_kb, province_kb
 from bot.keyboards.quiz import share_kb
 from bot.repo import attempts as attempt_repo
 from bot.repo.settings import RuntimeSettings
@@ -36,6 +36,7 @@ MENU_BUTTONS = {
     S.BTN_BOOKMARKS,
     S.BTN_HISTORY,
     S.BTN_TOP,
+    S.BTN_COMPLETE_PROFILE,
 }
 
 
@@ -136,6 +137,19 @@ async def cb_hide_unlock(
     await cb.answer(S.UNLOCK_REMOVED)
     if isinstance(cb.message, Message):
         await show_unlocks(cb.message, user, session, edit=True)
+
+
+@router.message(F.text == S.BTN_COMPLETE_PROFILE)
+async def menu_complete_profile(message: Message, state: FSMContext, user: User) -> None:
+    """Optional info for users who signed up before it existed; never forced."""
+    await _leave_flow(state)
+    if not profile_incomplete(user):
+        await message.answer(S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user))
+        return
+    await message.answer(
+        S.COMPLETE_PROFILE_ASK,
+        reply_markup=province_kb(lambda code: ProfileCb(action="cprov", value=code)),
+    )
 
 
 @router.message(F.text == S.BTN_PROFILE)
@@ -248,7 +262,7 @@ fallback_router = Router(name="fallback")  # must be included LAST
 @fallback_router.message()
 async def fallback_text(message: Message, user: User) -> None:
     """Any message with no active flow."""
-    await message.answer(S.UNKNOWN_INPUT, reply_markup=main_menu() if user.is_onboarded else None)
+    await message.answer(S.UNKNOWN_INPUT, reply_markup=main_menu(user) if user.is_onboarded else None)
 
 
 @fallback_router.callback_query()

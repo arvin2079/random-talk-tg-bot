@@ -113,7 +113,7 @@ async def on_bio(
     await credit_referral(session, bot, user, await rs.get_int("referral_bonus_cap"))
     await state.clear()
     await session.flush()
-    await message.answer(S.ONBOARD_DONE, reply_markup=main_menu())
+    await message.answer(S.ONBOARD_DONE, reply_markup=main_menu(user))
     if not (message.from_user and message.from_user.username):
         await message.answer(S.NO_USERNAME_WARN)
 

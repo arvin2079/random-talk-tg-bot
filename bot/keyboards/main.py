@@ -4,13 +4,22 @@ from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 from bot import strings_fa as S
-from bot.db.models import RequiredChat
+from bot.db.models import RequiredChat, User
 from bot.keyboards.callbacks import JOIN_CHECK, OnboardCb, PeerCb, ProfileCb
 from bot.provinces import PROVINCES
 
 
-def main_menu() -> ReplyKeyboardMarkup:
+def profile_incomplete(user: User | None) -> bool:
+    """Optional signup info added after some users had already signed up (only province for now)."""
+    return user is not None and user.province is None
+
+
+def main_menu(user: User | None = None) -> ReplyKeyboardMarkup:
+    """The persistent menu; shows «complete profile» on top while optional info is missing."""
     b = ReplyKeyboardBuilder()
+    incomplete = profile_incomplete(user)
+    if incomplete:
+        b.button(text=S.BTN_COMPLETE_PROFILE)
     b.button(text=S.BTN_PLAY)
     b.button(text=S.BTN_CREATE)
     b.button(text=S.BTN_MINE)
@@ -20,7 +29,7 @@ def main_menu() -> ReplyKeyboardMarkup:
     b.button(text=S.BTN_BOOKMARKS)
     b.button(text=S.BTN_HISTORY)
     b.button(text=S.BTN_TOP)
-    b.adjust(1, 2, 2, 2, 2)
+    b.adjust(*((1,) if incomplete else ()), 1, 2, 2, 2, 2)
     return b.as_markup(resize_keyboard=True, is_persistent=True)
 
 

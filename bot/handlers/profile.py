@@ -8,7 +8,14 @@ from bot import strings_fa as S
 from bot.db.models import SeePref, User
 from bot.handlers.menu import profile_text, provinces_label
 from bot.keyboards.callbacks import ProfileCb
-from bot.keyboards.main import confirm_delete_account_kb, pref_kb, profile_kb, province_kb
+from bot.keyboards.main import (
+    confirm_delete_account_kb,
+    main_menu,
+    pref_kb,
+    profile_incomplete,
+    profile_kb,
+    province_kb,
+)
 from bot.provinces import PROVINCES, clean_selection
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import delete_account
@@ -122,12 +129,34 @@ async def cb_set_province(
     rs: RuntimeSettings,
     limits: Limits,
 ) -> None:
+    was_incomplete = profile_incomplete(user)
     if callback_data.value in PROVINCES:
         user.province = callback_data.value
         await session.flush()
     await cb.answer(S.PROVINCE_UPDATED)
     if isinstance(cb.message, Message):
         await cb.message.edit_text(await profile_text(user, session, rs, limits), reply_markup=profile_kb())
+        if was_incomplete and not profile_incomplete(user):
+            await cb.message.answer(S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user))  # drops the button
+
+
+@router.callback_query(ProfileCb.filter(F.action == "cprov"))
+async def cb_complete_province(
+    cb: CallbackQuery, callback_data: ProfileCb, user: User, session: AsyncSession
+) -> None:
+    """Province picked from the «complete profile» menu button."""
+    if callback_data.value not in PROVINCES:
+        await cb.answer()
+        return
+    user.province = callback_data.value
+    await session.flush()
+    await cb.answer(S.PROVINCE_UPDATED)
+    if isinstance(cb.message, Message):
+        await cb.message.edit_text(f"{S.PROVINCE_UPDATED}\n📍 {PROVINCES[user.province]}")
+        if not profile_incomplete(user):
+            await cb.message.answer(
+                S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user)
+            )  # new menu, no button
 
 
 def _see_provinces_view(user: User) -> tuple[str, InlineKeyboardMarkup]:

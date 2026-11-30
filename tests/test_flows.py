@@ -449,3 +449,34 @@ async def test_province_filter_in_profile_and_feed(sim: Sim) -> None:
     out = texts(await sim.send(PLAYER, S.BTN_PROFILE))
     assert "فارس" in out and "همهٔ استان‌ها" in out
     _ = (quiz_id, out)
+
+
+def reply_buttons(calls: list[TelegramMethod[Any]]) -> list[str]:
+    from aiogram.types import ReplyKeyboardMarkup
+
+    out: list[str] = []
+    for c in calls:
+        markup = getattr(c, "reply_markup", None)
+        if isinstance(markup, ReplyKeyboardMarkup):
+            out += [b.text for row in markup.keyboard for b in row]
+    return out
+
+
+async def test_existing_user_gets_optional_complete_profile_button(sim: Sim) -> None:
+    from bot.keyboards.callbacks import ProfileCb
+
+    await make_player(sim)  # signed up before provinces existed: province is empty
+    out = await sim.send(PLAYER, "/start")
+    assert S.BTN_COMPLETE_PROFILE in reply_buttons(out)
+    # Not forced: everything else keeps working.
+    assert "کوییز" in texts(await sim.send(PLAYER, S.BTN_PLAY))
+    out = await sim.send(PLAYER, S.BTN_COMPLETE_PROFILE)
+    assert "تکمیل پروفایل" in texts(out) and any(t == "اصفهان" for t, _, _ in buttons(out))
+    out = await sim.press(PLAYER, ProfileCb(action="cprov", value="isf").pack())
+    assert S.COMPLETE_PROFILE_DONE in texts(out)
+    menu = reply_buttons(out)
+    assert S.BTN_PLAY in menu and S.BTN_COMPLETE_PROFILE not in menu
+    async with sim.sm() as s:
+        u = await s.get(User, PLAYER)
+        assert u is not None and u.province == "isf"
+    assert S.BTN_COMPLETE_PROFILE not in reply_buttons(await sim.send(PLAYER, "/start"))

@@ -132,7 +132,7 @@ async def on_publish(
     await state.clear()
     if isinstance(cb.message, Message):
         await cb.message.edit_reply_markup(reply_markup=None)
-        await cb.message.answer(S.CREATE_DONE, reply_markup=main_menu())
+        await cb.message.answer(S.CREATE_DONE, reply_markup=main_menu(user))
 
 
 @router.callback_query(CreateCb.filter(F.action == "cancel"))

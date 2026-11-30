@@ -40,7 +40,7 @@ async def cmd_start(
         await start_onboarding(message, state, user, rs)
         return
     await state.clear()
-    await message.answer(S.MAIN_MENU, reply_markup=main_menu())
+    await message.answer(S.MAIN_MENU, reply_markup=main_menu(user))
     await open_shared_quiz(message, user, session, rs, limits, redis)
 
 
@@ -77,7 +77,7 @@ async def cmd_cancel(message: Message, state: FSMContext, user: User) -> None:
         await message.answer(S.ONBOARD_FIRST)
         return
     await state.clear()
-    await message.answer(S.CANCELLED, reply_markup=main_menu() if user.is_onboarded else None)
+    await message.answer(S.CANCELLED, reply_markup=main_menu(user) if user.is_onboarded else None)
 
 
 @router.callback_query(F.data == JOIN_CHECK)
@@ -101,7 +101,7 @@ async def on_join_check(
     if isinstance(cb.message, Message):
         await cb.message.delete()
         if user.is_onboarded:
-            await cb.message.answer(S.MAIN_MENU, reply_markup=main_menu())
+            await cb.message.answer(S.MAIN_MENU, reply_markup=main_menu(user))
             await open_shared_quiz(cb.message, user, session, rs, limits, redis)
         else:
             await start_onboarding(cb.message, state, user, rs)
