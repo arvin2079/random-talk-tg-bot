@@ -1,9 +1,9 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.db.models import Attempt, Block, Bookmark, Question, Quiz, SeePref, Skip, User
+from bot.db.models import Attempt, Bookmark, Quiz, QuizStatus, SeePref, User
 
 
 async def get_user(session: AsyncSession, user_id: int) -> User | None:
@@ -32,27 +32,29 @@ async def count_referrals(session: AsyncSession, user_id: int) -> int:
 
 
 async def delete_account(session: AsyncSession, user: User) -> None:
-    """Remove personal data. The row is kept as a tombstone (ban state, sex lock, referral integrity)."""
+    """Soft account deletion: nothing is removed from the DB, but for the user (and everyone else)
+    the account, its quizzes, connections and saved items are gone. Signing up again starts fresh.
+    Blocks, reports, attempt counts and the sex lock stay in force (anti-abuse)."""
+    now = datetime.now(UTC)
     uid = user.id
-    quiz_ids = select(Quiz.id).where(Quiz.owner_id == uid).scalar_subquery()
-    await session.execute(delete(Attempt).where(or_(Attempt.user_id == uid, Attempt.owner_id == uid)))
-    await session.execute(delete(Skip).where(or_(Skip.user_id == uid, Skip.quiz_id.in_(quiz_ids))))
     await session.execute(
-        delete(Bookmark).where(or_(Bookmark.user_id == uid, Bookmark.quiz_id.in_(quiz_ids)))
+        update(Quiz)
+        .where(Quiz.owner_id == uid, Quiz.status != QuizStatus.DELETED)
+        .values(status=QuizStatus.DELETED, deleted_at=now)
     )
-    await session.execute(delete(Question).where(Question.quiz_id.in_(quiz_ids)))
-    await session.execute(delete(Quiz).where(Quiz.owner_id == uid))
-    await session.execute(delete(Block).where(Block.user_id == uid))
+    # Connections disappear for both sides.
+    involved = or_(Attempt.user_id == uid, Attempt.owner_id == uid)
     await session.execute(
-        update(User)
-        .where(User.id == uid)
-        .values(
-            username=None,
-            first_name=None,
-            bio=None,
-            onboarded_at=None,
-            points=0,
-            see_pref=SeePref.BOTH,
-            deleted_at=datetime.now(UTC),
-        )
+        update(Attempt).where(involved, Attempt.user_hidden_at.is_(None)).values(user_hidden_at=now)
     )
+    await session.execute(
+        update(Attempt).where(involved, Attempt.owner_hidden_at.is_(None)).values(owner_hidden_at=now)
+    )
+    await session.execute(
+        update(Bookmark).where(Bookmark.user_id == uid, Bookmark.removed_at.is_(None)).values(removed_at=now)
+    )
+    user.onboarded_at = None
+    user.deleted_at = now
+    user.data_since = now
+    user.points = 0
+    user.see_pref = SeePref.BOTH

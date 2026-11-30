@@ -6,6 +6,7 @@ get these quizzes at random, with no hint of who wrote them. An AI model (throug
 whether each answer means the same as the owner's answer (default model: `typesafe/jev-router`). If someone passes, both people get each
 other's Telegram contact and bio. No messages go through the bot.
 
+Signup is two steps: sex, then a bio. The quiz filter defaults to both sexes and can be changed in the profile.
 The quiz card shows the owner's bio and the quiz's attempt counts before you choose to answer.
 - **Attempts:** each user can answer a quiz up to N times (dashboard setting, default 2).
   Passing, or an admin revoking a result, ends their chances on that quiz.
@@ -111,5 +112,8 @@ uv run alembic revision --autogenerate -m "..."   # after changing bot/db/models
 - Player answers are sent to the AI as JSON data, never as instructions, and its reply must match a
   strict format. If judging fails, the attempt doesn't count against the user's daily limit.
 - All user text is HTML-escaped before the bot sends it. Bios and questions can't contain links or @mentions.
-- `/delete` removes a user's personal data. A minimal record stays so bans and the one-time sex
-  choice still apply.
+- **Soft deletion only.** Deleting an account, deleting a quiz, un-saving a quiz, and removing a
+  connection (🗑 in «🔓 آشنایی‌ها») never remove rows. Data is hidden from users, so it feels gone
+  to them, but it stays in the database and admins still see it on the dashboard.
+  - Re-signing up after deleting an account starts fresh.
+  - Bans, blocks, attempt counts and the one-time sex choice stay in force.

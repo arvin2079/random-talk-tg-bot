@@ -15,6 +15,7 @@ async def unlocked_by(session: AsyncSession, user_id: int, limit: int = 20) -> l
             Attempt.user_id == user_id,
             Attempt.passed.is_(True),
             Attempt.revoked_at.is_(None),
+            Attempt.user_hidden_at.is_(None),  # the answerer removed it from their list
             User.deleted_at.is_(None),
         )
         .order_by(desc(Attempt.created_at))
@@ -32,6 +33,7 @@ async def unlocked_me(session: AsyncSession, user_id: int, limit: int = 20) -> l
             Attempt.owner_id == user_id,
             Attempt.passed.is_(True),
             Attempt.revoked_at.is_(None),
+            Attempt.owner_hidden_at.is_(None),  # the quiz owner removed it from their list
             User.deleted_at.is_(None),
         )
         .order_by(desc(Attempt.created_at))
@@ -103,3 +105,20 @@ async def by_user(session: AsyncSession, user_id: int, limit: int = 100) -> list
     """Quizzes this user answered (admin view)."""
     stmt = select(Attempt).where(Attempt.user_id == user_id).order_by(desc(Attempt.created_at)).limit(limit)
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def hide_connection(session: AsyncSession, attempt_id: int, viewer_id: int) -> bool:
+    """Soft-remove a connection from the viewer's own list. Returns False if it isn't theirs."""
+    from datetime import UTC, datetime
+
+    attempt = await session.get(Attempt, attempt_id)
+    if attempt is None:
+        return False
+    now = datetime.now(UTC)
+    if attempt.user_id == viewer_id:
+        attempt.user_hidden_at = attempt.user_hidden_at or now
+    elif attempt.owner_id == viewer_id:
+        attempt.owner_hidden_at = attempt.owner_hidden_at or now
+    else:
+        return False
+    return True

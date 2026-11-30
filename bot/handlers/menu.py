@@ -5,14 +5,17 @@ from collections.abc import Sequence
 from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import User
+from bot.db.models import Attempt, User
 from bot.handlers.play import daily_limit, deal, show_bookmarks, show_history
 from bot.handlers.quiz_create import begin_create
 from bot.handlers.quiz_mine import show_list
+from bot.keyboards.callbacks import UnlockCb
 from bot.keyboards.main import main_menu, profile_kb
+from bot.keyboards.quiz import share_kb
 from bot.repo import attempts as attempt_repo
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import count_referrals
@@ -71,24 +74,67 @@ async def menu_mine(message: Message, state: FSMContext, user: User, session: As
 @router.message(F.text == S.BTN_UNLOCKS)
 async def menu_unlocks(message: Message, state: FSMContext, user: User, session: AsyncSession) -> None:
     await _leave_flow(state)
+    await show_unlocks(message, user, session)
+
+
+async def show_unlocks(target: Message, user: User, session: AsyncSession, *, edit: bool = False) -> None:
     by_me = await attempt_repo.unlocked_by(session, user.id)
     of_me = await attempt_repo.unlocked_me(session, user.id)
     if not by_me and not of_me:
-        await message.answer(S.UNLOCKS_EMPTY)
+        if edit:
+            await target.edit_text(S.UNLOCKS_EMPTY)
+        else:
+            await target.answer(S.UNLOCKS_EMPTY)
         return
 
-    def lines(rows: Sequence[tuple[User, object]]) -> str:
-        return "\n".join(
-            S.UNLOCK_LINE.format(sex=S.SEX_ICON.get(u.sex or "", ""), contact=contact(u), bio=short(u.bio))
-            for u, _ in rows
-        )
+    numbered: list[int] = []  # attempt ids, in display order
+
+    def lines(rows: Sequence[tuple[User, Attempt]]) -> str:
+        out = []
+        for u, a in rows:
+            numbered.append(a.id)
+            out.append(
+                S.UNLOCK_LINE.format(
+                    n=fa(len(numbered)),
+                    sex=S.SEX_ICON.get(u.sex or "", ""),
+                    contact=contact(u),
+                    bio=short(u.bio),
+                )
+            )
+        return "\n".join(out)
 
     parts = []
     if by_me:
         parts.append(S.UNLOCKS_BY_ME + "\n" + lines(by_me))
     if of_me:
         parts.append(S.UNLOCKS_ME + "\n" + lines(of_me))
-    await message.answer("\n\n".join(parts), disable_web_page_preview=True)
+    parts.append(S.UNLOCKS_HINT)
+    kb = InlineKeyboardBuilder()
+    for i, attempt_id in enumerate(numbered, start=1):
+        kb.button(
+            text=S.BTN_UNLOCK_REMOVE.format(n=fa(i)),
+            callback_data=UnlockCb(action="hide", attempt_id=attempt_id),
+        )
+    kb.adjust(4)
+    text = "\n\n".join(parts)
+    if edit:
+        await target.edit_text(text, reply_markup=kb.as_markup(), disable_web_page_preview=True)
+    else:
+        await target.answer(text, reply_markup=kb.as_markup(), disable_web_page_preview=True)
+
+
+@router.callback_query(UnlockCb.filter(F.action == "hide"))
+async def cb_hide_unlock(
+    cb: CallbackQuery, callback_data: UnlockCb, user: User, session: AsyncSession
+) -> None:
+    # Soft: only hidden from this user's own list; nothing is deleted and the other side is unaffected.
+    if not await attempt_repo.hide_connection(session, callback_data.attempt_id, user.id):
+        await cb.answer(S.NOT_ALLOWED, show_alert=True)
+        return
+    await session.flush()
+    await cb.answer(S.UNLOCK_REMOVED)
+    if isinstance(cb.message, Message):
+        await show_unlocks(cb.message, user, session, edit=True)
 
 
 @router.message(F.text == S.BTN_PROFILE)
@@ -136,8 +182,13 @@ async def menu_invite(
             cap=fa(await rs.get_int("referral_bonus_cap")),
             points=fa(POINTS_REFERRAL),
             refs=fa(await count_referrals(session, user.id)),
-            link=link,
         )
+    )
+    # A separate, forwardable message with a plain (tappable) link.
+    await message.answer(
+        S.INVITE_POST.format(link=link),
+        reply_markup=share_kb(link, S.INVITE_POST.format(link="").strip()),
+        disable_web_page_preview=True,
     )
 
 

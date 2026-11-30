@@ -66,7 +66,11 @@ def eligibility_conditions(
     ]
     if random_feed:
         conds.append(~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id))
-        conds.append(~exists().where(Bookmark.user_id == uid, Bookmark.quiz_id == Quiz.id))
+        conds.append(
+            ~exists().where(
+                Bookmark.user_id == uid, Bookmark.quiz_id == Quiz.id, Bookmark.removed_at.is_(None)
+            )
+        )
         if user.see_pref in (SeePref.MALE, SeePref.FEMALE):
             conds.append(User.sex == user.see_pref)
         if skip_cooldown_days:
@@ -119,7 +123,10 @@ async def bookmarked_quizzes(
     stmt = (
         select(Quiz, User)
         .join(User, User.id == Quiz.owner_id)
-        .join(Bookmark, and_(Bookmark.quiz_id == Quiz.id, Bookmark.user_id == user.id))
+        .join(
+            Bookmark,
+            and_(Bookmark.quiz_id == Quiz.id, Bookmark.user_id == user.id, Bookmark.removed_at.is_(None)),
+        )
         .where(*conds)
         .order_by(desc(Bookmark.created_at))
         .limit(limit)
@@ -154,7 +161,10 @@ async def history(
             func.max(Attempt.correct_count).label("best"),
             func.max(Attempt.created_at).label("last_at"),
         )
-        .where(Attempt.user_id == user.id)
+        .where(
+            Attempt.user_id == user.id,
+            *([Attempt.created_at > user.data_since] if user.data_since else []),
+        )
         .group_by(Attempt.quiz_id)
         .subquery()
     )

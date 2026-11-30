@@ -34,7 +34,7 @@ async def collect(session: AsyncSession, redis: Redis, day_key: str) -> dict[str
         "passes_today": await count(
             Attempt, Attempt.passed.is_(True), Attempt.revoked_at.is_(None), Attempt.created_at > since
         ),
-        "bookmarks": await count(Bookmark),
+        "bookmarks": await count(Bookmark, Bookmark.removed_at.is_(None)),
         "open_reports": await count(Report, Report.status == "open"),
         "ai_calls_today": int(ai_calls or 0),
     }

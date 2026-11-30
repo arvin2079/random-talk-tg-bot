@@ -25,7 +25,7 @@ async def cb_bio(cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings) -> N
     await cb.answer()
     if isinstance(cb.message, Message):
         lo, hi = await rs.get_int("bio_min_len"), await rs.get_int("bio_max_len")
-        await cb.message.answer(S.ASK_BIO.format(min=fa(lo), max=fa(hi)).split("\n", 1)[1])
+        await cb.message.answer(S.ASK_BIO_EDIT.format(min=fa(lo), max=fa(hi)))
 
 
 @router.message(ProfileEdit.bio)
@@ -47,7 +47,7 @@ async def on_bio(message: Message, state: FSMContext, user: User, rs: RuntimeSet
 async def cb_pref(cb: CallbackQuery) -> None:
     await cb.answer()
     if isinstance(cb.message, Message):
-        await cb.message.edit_reply_markup(reply_markup=pref_kb(ProfileCb))
+        await cb.message.edit_text(S.ASK_PREF, reply_markup=pref_kb(ProfileCb))
 
 
 @router.callback_query(ProfileCb.filter(F.action == "setpref"))

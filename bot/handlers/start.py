@@ -10,12 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import strings_fa as S
 from bot.db.models import User
 from bot.handlers.onboarding import start_onboarding
-from bot.handlers.play import open_shared_quiz
+from bot.handlers.play import open_shared_quiz, remember_shared_quiz
 from bot.keyboards.callbacks import JOIN_CHECK
 from bot.keyboards.main import join_gate, main_menu
 from bot.middlewares.gates import capture_start_payload
 from bot.repo.settings import RuntimeSettings
 from bot.services.limits import Limits
+from bot.services.links import find_payload, has_payload
 from bot.services.membership import MembershipService
 
 router = Router(name="start")
@@ -41,6 +42,27 @@ async def cmd_start(
     await state.clear()
     await message.answer(S.MAIN_MENU, reply_markup=main_menu())
     await open_shared_quiz(message, user, session, rs, limits, redis)
+
+
+@router.message(F.text.func(has_payload))
+async def on_pasted_link(
+    message: Message,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+) -> None:
+    """The user pasted a quiz/invite link into the bot instead of tapping it."""
+    payload = find_payload(message.text) or ""
+    if payload.startswith("ref_"):
+        await message.answer(S.PASTED_INVITE_LINK)
+        return
+    if not user.is_onboarded:  # e.g. pasted during the bio step: open it right after signup
+        await remember_shared_quiz(redis, user.id, payload[2:])
+        await message.answer(S.ONBOARD_FIRST)
+        return
+    await open_shared_quiz(message, user, session, rs, limits, redis, code=payload[2:])
 
 
 @router.message(Command("help"))

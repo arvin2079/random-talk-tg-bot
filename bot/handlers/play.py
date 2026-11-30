@@ -7,7 +7,7 @@ from aiogram.exceptions import TelegramForbiddenError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from redis.asyncio import Redis
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -94,7 +94,8 @@ async def show_card(
         return False
     quiz, owner = picked
     left = await daily_limit(user, rs) - await limits.used("attempt", user.id)
-    saved = await session.get(Bookmark, (user.id, quiz.id)) is not None
+    bm = await session.get(Bookmark, (user.id, quiz.id))
+    saved = bm is not None and bm.removed_at is None
     text = card_text(quiz, owner, left, await attempts_used(session, user.id, quiz.id), max_att)
     markup = play_card_kb(quiz.id, saved=saved, source=source)
     if edit:
@@ -181,13 +182,21 @@ async def cb_save(
     if await get_eligible_quiz(session, user, callback_data.quiz_id, max_attempts=max_att) is None:
         await cb.answer(S.QUIZ_GONE, show_alert=True)
         return
-    if await session.get(Bookmark, (user.id, callback_data.quiz_id)) is None:
+    bm = await session.get(Bookmark, (user.id, callback_data.quiz_id))
+    if bm is None or bm.removed_at is not None:
         max_saved = await rs.get_int("max_bookmarks")
-        count_stmt = select(func.count()).select_from(Bookmark).where(Bookmark.user_id == user.id)
+        count_stmt = (
+            select(func.count())
+            .select_from(Bookmark)
+            .where(Bookmark.user_id == user.id, Bookmark.removed_at.is_(None))
+        )
         if int((await session.execute(count_stmt)).scalar_one()) >= max_saved:
             await cb.answer(S.BOOKMARK_LIMIT.format(n=fa(max_saved)), show_alert=True)
             return
-        session.add(Bookmark(user_id=user.id, quiz_id=callback_data.quiz_id))
+        if bm is None:
+            session.add(Bookmark(user_id=user.id, quiz_id=callback_data.quiz_id))
+        else:  # re-saving a previously removed bookmark
+            bm.removed_at, bm.created_at = None, datetime.now(UTC)
         await session.flush()
     await cb.answer(S.SAVED, show_alert=True)
     if isinstance(cb.message, Message):
@@ -206,7 +215,13 @@ async def show_bookmarks(
     # Drop saved quizzes that are no longer answerable (deleted, paused, owner banned/blocked…).
     keep = [q.id for q, _ in rows]
     await session.execute(
-        delete(Bookmark).where(Bookmark.user_id == user.id, Bookmark.quiz_id.not_in(keep or [0]))
+        update(Bookmark)
+        .where(
+            Bookmark.user_id == user.id,
+            Bookmark.removed_at.is_(None),
+            Bookmark.quiz_id.not_in(keep or [0]),
+        )
+        .values(removed_at=datetime.now(UTC))
     )
     if not rows:
         text, markup = S.BOOKMARKS_EMPTY, None
@@ -253,7 +268,11 @@ async def cb_open_card(
     if not await show_card(
         cb.message, user, session, rs, limits, callback_data.quiz_id, edit=True, source=source
     ):
-        await cb.answer(S.SHARED_GONE, show_alert=True)
+        quiz = await session.get(Quiz, callback_data.quiz_id)
+        reason = (
+            await unavailable_reason(session, user, quiz, await max_attempts(rs)) if quiz else S.QUIZ_GONE
+        )
+        await cb.answer(reason, show_alert=True)
         return
     await cb.answer()
 
@@ -263,7 +282,13 @@ async def cb_unsave(
     cb: CallbackQuery, callback_data: PlayCb, user: User, session: AsyncSession, rs: RuntimeSettings
 ) -> None:
     await session.execute(
-        delete(Bookmark).where(Bookmark.user_id == user.id, Bookmark.quiz_id == callback_data.quiz_id)
+        update(Bookmark)
+        .where(
+            Bookmark.user_id == user.id,
+            Bookmark.quiz_id == callback_data.quiz_id,
+            Bookmark.removed_at.is_(None),
+        )
+        .values(removed_at=datetime.now(UTC))
     )
     await cb.answer(S.UNSAVED)
     if isinstance(cb.message, Message):
@@ -286,7 +311,7 @@ async def show_history(
             lines.append(
                 S.HISTORY_LINE.format(
                     status=S.HISTORY_STATUS[status],
-                    id=r.quiz.id,
+                    id=fa(r.quiz.id),
                     sex=S.SEX_ICON.get(r.owner.sex or "", ""),
                     best=fa(r.best),
                     n=fa(r.quiz.question_count),
@@ -338,14 +363,65 @@ async def open_shared_quiz(
         code = str(raw)
     await redis.delete(key)
     quiz = await quiz_repo.get_by_share_code(session, code)
-    if quiz is not None and quiz.owner_id == user.id:
+    if quiz is None:
+        await target.answer(S.SHARED_NOT_FOUND)
+        return True
+    if quiz.owner_id == user.id:
         await target.answer(S.SHARED_OWN)
         return True
-    if quiz is None or not await show_card(
-        target, user, session, rs, limits, quiz.id, edit=False, source="v"
-    ):
-        await target.answer(S.SHARED_GONE)
+    # Links are reusable by anyone, as long as the quiz is active and the user has attempts left.
+    if not await show_card(target, user, session, rs, limits, quiz.id, edit=False, source="v"):
+        await target.answer(await unavailable_reason(session, user, quiz, await max_attempts(rs)))
     return True
+
+
+async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_att: int) -> str:
+    """Tell the user *why* a quiz can't be opened, instead of a generic error."""
+    from sqlalchemy import and_, exists, or_
+
+    from bot.db.models import Block, QuizStatus
+
+    owner = await session.get(User, quiz.owner_id)
+    if quiz.status != QuizStatus.ACTIVE:
+        return S.SHARED_REASONS["inactive"]
+    if owner is None or owner.is_banned or owner.deleted_at is not None or owner.onboarded_at is None:
+        return S.SHARED_REASONS["unavailable"]
+    blocked = await session.scalar(
+        select(
+            exists().where(
+                or_(
+                    and_(Block.user_id == user.id, Block.blocked_id == owner.id),
+                    and_(Block.user_id == owner.id, Block.blocked_id == user.id),
+                )
+            )
+        )
+    )
+    if blocked:
+        return S.SHARED_REASONS["unavailable"]
+    revoked = await session.scalar(
+        select(
+            exists().where(
+                Attempt.user_id == user.id, Attempt.quiz_id == quiz.id, Attempt.revoked_at.is_not(None)
+            )
+        )
+    )
+    if revoked:
+        return S.SHARED_REASONS["revoked"]
+    passed_owner = await session.scalar(
+        select(
+            exists().where(
+                Attempt.user_id == user.id,
+                Attempt.owner_id == owner.id,
+                Attempt.passed.is_(True),
+                Attempt.revoked_at.is_(None),
+            )
+        )
+    )
+    if passed_owner:
+        return S.SHARED_REASONS["passed"]
+    if await attempts_used(session, user.id, quiz.id) >= max_att:
+        return S.SHARED_REASONS["no_attempts"].format(max=fa(max_att))
+    return S.SHARED_REASONS["unavailable"]
 
 
 @router.callback_query(PlayCb.filter(F.action == "start"))
@@ -529,7 +605,11 @@ async def finish_attempt(
         tries_left = max_att - attempt_no
         if passed or tries_left <= 0:
             await session.execute(
-                delete(Bookmark).where(Bookmark.user_id == user.id, Bookmark.quiz_id == quiz.id)
+                update(Bookmark)
+                .where(
+                    Bookmark.user_id == user.id, Bookmark.quiz_id == quiz.id, Bookmark.removed_at.is_(None)
+                )
+                .values(removed_at=datetime.now(UTC))
             )
         await session.execute(
             update(Quiz)
@@ -561,13 +641,13 @@ async def finish_attempt(
                 await status.edit_text(text + S.RESULT_FAIL_NONE, reply_markup=play_next_kb())
             return
 
-        await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, p=fa(POINTS_PASS)))
+        await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, k=k, p=fa(POINTS_PASS)))
         await message.answer(contact_card(owner), reply_markup=peer_kb(owner.id))
         await message.answer("👇", reply_markup=play_next_kb())
         try:
             await bot.send_message(
                 owner.id,
-                S.OWNER_NOTIFY.format(quiz_id=quiz.id, c=fa(correct), n=n) + contact_card(user),
+                S.OWNER_NOTIFY.format(quiz_id=fa(quiz.id), c=fa(correct), n=n) + contact_card(user),
                 reply_markup=peer_kb(user.id),
             )
         except TelegramForbiddenError:

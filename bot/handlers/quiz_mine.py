@@ -44,7 +44,7 @@ async def _detail_text(session: AsyncSession, quiz: Quiz) -> str:
         S.PREVIEW_ITEM.format(i=fa(q.position), q=escape(q.text), a=escape(q.answer)) for q in questions
     )
     return S.QUIZ_DETAIL.format(
-        id=quiz.id,
+        id=fa(quiz.id),
         status=S.STATUS.get(quiz.status, quiz.status),
         items=rows,
         k=fa(quiz.min_correct),
@@ -116,8 +116,12 @@ async def cb_quiz_action(
         me = await cb.bot.me()  # type: ignore[union-attr]
         link = f"https://t.me/{me.username}?start=q_{quiz.share_code}"
         await cb.answer()
+        # Plain link (not <code>): in Telegram, tapping <code> text copies it instead of opening it.
+        await msg.answer(S.SHARE_TEXT.format(id=fa(quiz.id)))
         await msg.answer(
-            S.SHARE_TEXT.format(id=quiz.id, link=link), reply_markup=share_kb(link, S.SHARE_INVITE)
+            S.SHARE_POST.format(link=link),
+            reply_markup=share_kb(link, S.SHARE_INVITE),
+            disable_web_page_preview=True,
         )
         return
     elif action == "ans":

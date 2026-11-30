@@ -106,7 +106,7 @@ async def test_ownership_check(session: AsyncSession) -> None:
     assert await quiz_repo.get_owned(session, q.id, 2) is None  # forged mq:delok:<id> from another user
     await quiz_repo.soft_delete(session, q)
     assert await quiz_repo.get_owned(session, q.id, 1) is None
-    assert await quiz_repo.get_questions(session, q.id) == []
+    assert len(await quiz_repo.get_questions(session, q.id)) == 2  # soft delete: data kept in DB
 
 
 async def test_connection_and_account_deletion(session: AsyncSession) -> None:
@@ -121,15 +121,45 @@ async def test_connection_and_account_deletion(session: AsyncSession) -> None:
     assert await are_connected(session, 2, 1)
     assert not await are_connected(session, 1, 3)  # can't report/block strangers
 
+    from sqlalchemy import func, select
+
+    from bot.repo.attempts import unlocked_by, unlocked_me
+
+    assert [u.id for u, _ in await unlocked_by(session, 1)] == [2]
+
     owner = await session.get(User, 2)
     assert owner is not None
     await delete_account(session, owner)
     await session.flush()
+    qid = q.id
     session.expire_all()
-    owner = await session.get(User, 2)
-    assert owner is not None and owner.bio is None and owner.deleted_at is not None and owner.sex == "female"
-    assert not await are_connected(session, 1, 2)
+    owner = await session.get(User, 2, populate_existing=True)
+    # Soft: the row and data stay in the DB …
+    assert owner is not None and owner.bio == "bio" and owner.deleted_at is not None
+    assert owner.onboarded_at is None and owner.sex == "female"
+    assert len(await quiz_repo.get_questions(session, qid)) == 2
+    assert (await session.execute(select(func.count()).select_from(Attempt))).scalar_one() == 1
+    # … but for users everything is gone.
     assert await quiz_repo.list_owned(session, 2) == []
+    assert await unlocked_by(session, 1) == [] and await unlocked_me(session, 2) == []
+
+
+async def test_remove_connection_is_soft_and_one_sided(session: AsyncSession) -> None:
+    from bot.repo.attempts import hide_connection, unlocked_by, unlocked_me
+
+    session.add_all([mk_user(1, "male"), mk_user(2, "female"), mk_user(3, "female")])
+    await session.flush()
+    q = await mk_quiz(session, 2)
+    a = Attempt(quiz_id=q.id, user_id=1, owner_id=2, correct_count=2, total=2, passed=True, created_at=NOW)
+    session.add(a)
+    await session.flush()
+
+    assert not await hide_connection(session, a.id, 3)  # strangers can't touch it
+    assert await hide_connection(session, a.id, 1)  # answerer removes it from their list
+    await session.flush()
+    assert await unlocked_by(session, 1) == []
+    assert [u.id for u, _ in await unlocked_me(session, 2)] == [1]  # owner still sees it
+    assert a.passed and a.revoked_at is None  # nothing else changed
 
 
 async def test_bookmarks(session: AsyncSession) -> None:

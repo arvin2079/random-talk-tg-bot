@@ -60,7 +60,10 @@ class User(Base):
     referral_bonus: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     is_banned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     bot_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Soft deletion: the row and all its data stay in the DB; the user just stops seeing it.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when an account is deleted: the user's own lists only show things created after this.
+    data_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -79,6 +82,7 @@ class Quiz(Base):
     status: Mapped[str] = mapped_column(String(16), default=QuizStatus.ACTIVE, index=True)
     # Random, unguessable code used in share links: t.me/<bot>?start=q_<share_code>
     share_code: Mapped[str | None] = mapped_column(String(16), unique=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # soft delete
     attempts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     passes_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -114,6 +118,9 @@ class Attempt(Base):
     passed: Mapped[bool] = mapped_column(Boolean)
     attempt_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # revoked by an admin
+    # "Remove from my connections" (soft): hidden only for the side that removed it.
+    user_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    owner_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
@@ -129,6 +136,7 @@ class Bookmark(Base):
         BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), primary_key=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # soft delete
 
 
 class Skip(Base):

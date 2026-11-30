@@ -1,7 +1,8 @@
 import secrets
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import Question, Quiz, QuizStatus, User
@@ -71,8 +72,9 @@ async def get_questions(session: AsyncSession, quiz_id: int) -> list[Question]:
 
 
 async def soft_delete(session: AsyncSession, quiz: Quiz) -> None:
+    """Hidden from users everywhere; the quiz, its questions and answers stay in the DB."""
     quiz.status = QuizStatus.DELETED
-    await session.execute(delete(Question).where(Question.quiz_id == quiz.id))
+    quiz.deleted_at = datetime.now(UTC)
 
 
 async def hide_all_of(session: AsyncSession, owner_id: int) -> None:

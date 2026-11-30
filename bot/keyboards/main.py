@@ -47,12 +47,6 @@ def pref_kb(cb_factory: type[OnboardCb] | type[ProfileCb] = OnboardCb) -> Inline
     return b.as_markup()
 
 
-def consent_kb() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text=S.BTN_ACCEPT, callback_data=OnboardCb(action="consent"))
-    return b.as_markup()
-
-
 def peer_kb(user_id: int) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_BLOCK, callback_data=PeerCb(action="block", user_id=user_id))

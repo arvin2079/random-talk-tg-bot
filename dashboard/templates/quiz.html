@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% from "_ban.html" import ban_button %}
-{% block title %}سؤال #{{ quiz.id }}{% endblock %}
+{% block title %}کوییز #{{ quiz.id }}{% endblock %}
 {% block content %}
-<h1>سؤال #{{ quiz.id }} <small class="muted">{{ STATUS.get(quiz.status, quiz.status) }}</small></h1>
+<h1>کوییز #{{ quiz.id }} <small class="muted">{{ STATUS.get(quiz.status, quiz.status) }}</small></h1>
 <section class="card">
   <dl>
     <dt>صاحب</dt><dd>{% if owner %}<a href="/users/{{ owner.id }}" dir="ltr">{{ '@' ~ owner.username if owner.username else owner.id }}</a> {{ SEX.get(owner.sex or '', '') }} {% if owner.is_banned %}🚫{% endif %} {{ ban_button(owner, '/quizzes/' ~ quiz.id, csrf) }}{% else %}—{% endif %}</dd>
-    <dt>بیوی صاحب</dt><dd class="pre">{{ owner.bio if owner and owner.bio else '—' }}</dd>
+    <dt>bio سازنده</dt><dd class="pre">{{ owner.bio if owner and owner.bio else '—' }}</dd>
     <dt>حد قبولی</dt><dd>{{ quiz.min_correct }} از {{ quiz.question_count }}</dd>
     <dt>تلاش / قبولی</dt><dd>{{ quiz.attempts_count }} / {{ quiz.passes_count }}</dd>
     <dt>کد لینک اشتراک</dt><dd dir="ltr">{{ ('q_' ~ quiz.share_code) if quiz.share_code else '—' }}</dd>
@@ -41,6 +41,8 @@
       <a href="/users/{{ u.id }}" dir="ltr">{{ '@' ~ u.username if u.username else u.id }}</a> {{ SEX.get(u.sex or '', '') }} {% if u.is_banned %}🚫{% endif %}
       — تلاش {{ a.attempt_no }} — {{ a.correct_count }}/{{ a.total }}
       {% if a.revoked_at %}🚫 لغوشده{% elif a.passed %}✅ قبول{% else %}❌ رد{% endif %}
+      {% if a.user_hidden_at %}<small class="muted">· پاسخ‌دهنده حذفش کرده</small>{% endif %}
+      {% if a.owner_hidden_at %}<small class="muted">· سازنده حذفش کرده</small>{% endif %}
       <small class="muted" dir="ltr">{{ a.created_at.strftime('%Y-%m-%d %H:%M') if a.created_at }}</small>
     </strong>
     <span class="actions-inline">

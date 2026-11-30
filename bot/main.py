@@ -13,6 +13,7 @@ from aiogram.fsm.storage.base import DefaultKeyBuilder
 from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import BotCommand, BotCommandScopeDefault
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from bot.config import Config
 from bot.db.session import make_engine, make_sessionmaker
@@ -49,6 +50,43 @@ async def _periodic_rights_check(membership: MembershipService) -> None:
             await membership.check_bot_rights()
         except Exception:
             log.exception("bot rights check failed")
+
+
+def build_dispatcher(
+    dp: Dispatcher,
+    *,
+    redis: Redis,
+    sm: async_sessionmaker[AsyncSession],
+    rs: RuntimeSettings,
+    clock: Clock,
+    limits: Limits,
+    alerter: Alerter,
+    membership: MembershipService,
+    judge: Judge,
+    config: Config | None = None,
+) -> Dispatcher:
+    """Wire services, middlewares and routers. Shared by production and the end-to-end tests."""
+    dp.workflow_data.update(
+        config=config,
+        redis=redis,
+        sessionmaker=sm,
+        rs=rs,
+        clock=clock,
+        limits=limits,
+        alerter=alerter,
+        membership=membership,
+        judge=judge,
+    )
+    for observer in (dp.message, dp.callback_query):
+        observer.outer_middleware(PrivateOnlyMiddleware())
+        observer.outer_middleware(ThrottlingMiddleware(redis))
+        observer.outer_middleware(DbSessionMiddleware(sm))
+        observer.outer_middleware(UserMiddleware(redis))
+        observer.outer_middleware(ForceJoinMiddleware(membership))
+        observer.outer_middleware(OnboardingGateMiddleware())
+    dp.include_router(errors_router)
+    dp.include_routers(*all_routers())
+    return dp
 
 
 async def main() -> None:
@@ -89,28 +127,18 @@ async def main() -> None:
         day_key=clock.day_key,
     )
 
-    dp.workflow_data.update(
-        config=config,
+    build_dispatcher(
+        dp,
         redis=redis,
-        sessionmaker=sm,
+        sm=sm,
         rs=rs,
         clock=clock,
         limits=limits,
         alerter=alerter,
         membership=membership,
         judge=judge,
+        config=config,
     )
-
-    for observer in (dp.message, dp.callback_query):
-        observer.outer_middleware(PrivateOnlyMiddleware())
-        observer.outer_middleware(ThrottlingMiddleware(redis))
-        observer.outer_middleware(DbSessionMiddleware(sm))
-        observer.outer_middleware(UserMiddleware(redis))
-        observer.outer_middleware(ForceJoinMiddleware(membership))
-        observer.outer_middleware(OnboardingGateMiddleware())
-
-    dp.include_router(errors_router)
-    dp.include_routers(*all_routers())
 
     background: list[asyncio.Task[None]] = []
     try:

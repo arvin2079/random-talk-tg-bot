@@ -9,6 +9,7 @@ from bot.db.models import User
 from bot.keyboards.callbacks import JOIN_CHECK
 from bot.keyboards.main import join_gate
 from bot.middlewares.core import Handler
+from bot.services.links import find_payload
 from bot.services.membership import MembershipService
 
 
@@ -25,9 +26,9 @@ class ForceJoinMiddleware(BaseMiddleware):
         if not missing:
             return await handler(event, data)
 
-        # Remember the /start payload (referral / shared quiz) even when blocked by the gate.
-        if isinstance(event, Message) and event.text and event.text.startswith("/start"):
-            await capture_start_payload(data, event.text)
+        # Remember the /start payload or a pasted quiz link even when blocked by the gate.
+        if isinstance(event, Message) and event.text:
+            await remember_pasted_or_start(data, event.text)
         markup = join_gate(missing)
         if isinstance(event, CallbackQuery):
             await event.answer()
@@ -36,6 +37,17 @@ class ForceJoinMiddleware(BaseMiddleware):
         elif isinstance(event, Message):
             await event.answer(S.JOIN_REQUIRED, reply_markup=markup)
         return None
+
+
+async def remember_pasted_or_start(data: dict[str, Any], text: str) -> None:
+    if text.startswith("/start"):
+        await capture_start_payload(data, text)
+        return
+    payload = find_payload(text)
+    if payload and payload.startswith("q_"):
+        from bot.handlers.play import remember_shared_quiz  # local import avoids a cycle
+
+        await remember_shared_quiz(data["redis"], data["user"].id, payload[2:])
 
 
 def start_payload(text: str) -> str:
@@ -95,6 +107,9 @@ class OnboardingGateMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         from bot.handlers.onboarding import start_onboarding  # local import avoids a cycle
+
+        if text:
+            await remember_pasted_or_start(data, text)
 
         if isinstance(event, CallbackQuery):
             await event.answer(S.ONBOARD_FIRST, show_alert=True)

@@ -12,7 +12,7 @@
     <dt>دعوت موفق</dt><dd>{{ refs }}</dd>
     <dt>وضعیت</dt><dd>{% if u.is_banned %}🚫 بن{% elif u.deleted_at %}حذف‌شده{% elif u.onboarded_at %}✅ فعال{% else %}ثبت‌نام ناقص{% endif %}</dd>
     <dt>گزارش‌های باز</dt><dd>{% for r, n in reports.items() %}{{ S.REPORT_REASONS.get(r, r) }}: {{ n }} {% else %}—{% endfor %}</dd>
-    <dt>بیو</dt><dd class="pre">{{ u.bio or '—' }}</dd>
+    <dt>bio</dt><dd class="pre">{{ u.bio or '—' }}</dd>
   </dl>
   <div class="actions">
     {% macro act(name, label, cls='') %}

@@ -27,6 +27,11 @@ class PlayCb(CallbackData, prefix="pl"):
     src: str = ""  # where a card was shown: r=random feed, s=saved list, v=history/share link
 
 
+class UnlockCb(CallbackData, prefix="ul"):
+    action: str  # hide
+    attempt_id: int
+
+
 class PeerCb(CallbackData, prefix="pr"):
     action: str  # block | report | reason
     user_id: int

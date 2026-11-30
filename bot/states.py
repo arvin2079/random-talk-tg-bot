@@ -3,9 +3,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 class Onboarding(StatesGroup):
     sex = State()
-    pref = State()
     bio = State()
-    consent = State()
 
 
 class CreateQuiz(StatesGroup):

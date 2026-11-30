@@ -1,0 +1,383 @@
+"""End-to-end conversation tests: real dispatcher, middlewares and handlers; Telegram API simulated."""
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.base import BaseSession
+from aiogram.enums import ParseMode
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.methods import GetMe, SendMessage, TelegramMethod
+from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Update
+from aiogram.types import User as TgUser
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from bot import strings_fa as S
+from bot.db.models import Base, SeePref, User
+from bot.keyboards.callbacks import MyQuizCb, OnboardCb, PlayCb
+from bot.main import build_dispatcher
+from bot.repo import quizzes as quiz_repo
+from bot.repo.settings import RuntimeSettings
+from bot.services.alerts import Alerter
+from bot.services.limits import Clock, Limits
+from bot.services.membership import MembershipService
+from bot.services.normalize import normalize_answer
+from tests.conftest import FakeRedis
+
+BOT_ID, BOT_USERNAME = 999, "gapquiz_bot"
+OWNER, NEWBIE, PLAYER = 100, 200, 300
+
+
+class NoThrottleRedis(FakeRedis):
+    async def incr(self, key: str) -> int:
+        if key.startswith("rl:"):
+            return 1  # tests send many updates per second
+        return await super().incr(key)
+
+
+class FakeJudge:
+    async def judge(self, items: list[Any]) -> list[bool]:
+        return [normalize_answer(i.given) == normalize_answer(i.expected) for i in items]
+
+
+class RecordingSession(BaseSession):
+    """Pretends to be the Telegram Bot API and records every call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[TelegramMethod[Any]] = []
+        self._msg_id = 1000
+
+    async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None) -> Any:  # noqa: ASYNC109
+        self.calls.append(method)
+        if isinstance(method, GetMe):
+            return TgUser(id=BOT_ID, is_bot=True, first_name="gapquiz", username=BOT_USERNAME)
+        returning = getattr(method, "__returning__", None)
+        if returning is Message or "Message" in str(returning):
+            self._msg_id += 1
+            chat_id = int(getattr(method, "chat_id", 0) or 0)
+            markup = getattr(method, "reply_markup", None)
+            return Message(
+                message_id=self._msg_id,
+                date=datetime.now(UTC),
+                chat=Chat(id=chat_id, type="private"),
+                text=getattr(method, "text", None),
+                reply_markup=markup if isinstance(markup, InlineKeyboardMarkup) else None,
+            ).as_(bot)
+        return True
+
+    async def close(self) -> None:
+        pass
+
+    async def stream_content(self, *args: Any, **kwargs: Any) -> AsyncIterator[bytes]:  # pragma: no cover
+        raise NotImplementedError
+        yield b""
+
+
+class Sim:
+    def __init__(self, dp: Dispatcher, bot: Bot, rec: RecordingSession, sm: async_sessionmaker[AsyncSession]):
+        self.dp, self.bot, self.rec, self.sm = dp, bot, rec, sm
+        self._uid = 1
+
+    def _tg_user(self, uid: int) -> TgUser:
+        return TgUser(id=uid, is_bot=False, first_name=f"user{uid}", username=f"user{uid}")
+
+    async def send(self, uid: int, text: str) -> list[TelegramMethod[Any]]:
+        start = len(self.rec.calls)
+        self._uid += 1
+        msg = Message(
+            message_id=self._uid,
+            date=datetime.now(UTC),
+            chat=Chat(id=uid, type="private"),
+            from_user=self._tg_user(uid),
+            text=text,
+        )
+        await self.dp.feed_update(self.bot, Update(update_id=self._uid, message=msg))
+        return self.rec.calls[start:]
+
+    async def press(self, uid: int, data: str) -> list[TelegramMethod[Any]]:
+        start = len(self.rec.calls)
+        self._uid += 1
+        msg = Message(
+            message_id=self._uid,
+            date=datetime.now(UTC),
+            chat=Chat(id=uid, type="private"),
+            from_user=TgUser(id=BOT_ID, is_bot=True, first_name="bot"),
+            text="(card)",
+        )
+        cb = CallbackQuery(
+            id=str(self._uid), from_user=self._tg_user(uid), chat_instance="ci", data=data, message=msg
+        )
+        await self.dp.feed_update(self.bot, Update(update_id=self._uid, callback_query=cb))
+        return self.rec.calls[start:]
+
+
+def texts(calls: list[TelegramMethod[Any]]) -> str:
+    out = []
+    for c in calls:
+        for attr in ("text",):
+            v = getattr(c, attr, None)
+            if isinstance(v, str):
+                out.append(v)
+    return "\n---\n".join(out)
+
+
+def buttons(calls: list[TelegramMethod[Any]]) -> list[tuple[str, str | None, str | None]]:
+    out = []
+    for c in calls:
+        markup = getattr(c, "reply_markup", None)
+        if isinstance(markup, InlineKeyboardMarkup):
+            for row in markup.inline_keyboard:
+                for b in row:
+                    out.append((b.text, b.callback_data, b.url))
+    return out
+
+
+def sent_to(calls: list[TelegramMethod[Any]], chat_id: int) -> list[TelegramMethod[Any]]:
+    return [c for c in calls if isinstance(c, SendMessage) and int(c.chat_id) == chat_id]
+
+
+@pytest.fixture
+async def sim(tmp_path: Any) -> AsyncIterator[Sim]:
+    # A real file DB with separate connections per session, like Postgres in production.
+    # (A single shared in-memory connection would let one session roll back another's work.)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/flows.db", poolclass=NullPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    rec = RecordingSession()
+    bot = Bot("123:TEST", session=rec, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    redis = NoThrottleRedis()
+    clock = Clock("Asia/Tehran")
+    alerter = Alerter(bot, redis, None)  # type: ignore[arg-type]
+    dp = build_dispatcher(
+        Dispatcher(storage=MemoryStorage()),
+        redis=redis,  # type: ignore[arg-type]
+        sm=sm,
+        rs=RuntimeSettings(sm, "test/model"),
+        clock=clock,
+        limits=Limits(redis, clock),  # type: ignore[arg-type]
+        alerter=alerter,
+        membership=MembershipService(bot, redis, sm, alerter),  # type: ignore[arg-type]
+        judge=FakeJudge(),  # type: ignore[arg-type]
+    )
+    yield Sim(dp, bot, rec, sm)
+    await engine.dispose()
+    # Routers are module-level singletons; detach them so the next test can attach a fresh dispatcher.
+    for r in list(dp.sub_routers):
+        r._parent_router = None
+    dp.sub_routers.clear()
+
+
+async def make_owner_quiz(sim: Sim) -> tuple[int, str]:
+    async with sim.sm() as s, s.begin():
+        s.add(
+            User(
+                id=OWNER,
+                username="the_owner",
+                first_name="Owner",
+                sex="female",
+                see_pref="both",
+                bio="عاشق کتاب و کوه",
+                onboarded_at=datetime.now(UTC),
+            )
+        )
+        await s.flush()
+        quiz = await quiz_repo.create_quiz(
+            s, OWNER, [("پایتخت ایران؟", "تهران"), ("رنگ مورد علاقه‌ام؟", "آبی")], 2
+        )
+        return quiz.id, quiz.share_code or ""
+
+
+async def make_player(sim: Sim, uid: int = PLAYER, pref: str = SeePref.BOTH) -> None:
+    async with sim.sm() as s, s.begin():
+        s.add(
+            User(
+                id=uid,
+                username=f"user{uid}",
+                sex="male",
+                see_pref=pref,
+                bio="برنامه‌نویس و چای‌دوست",
+                onboarded_at=datetime.now(UTC),
+            )
+        )
+
+
+def start_cb(quiz_id: int) -> str:
+    return PlayCb(action="start", quiz_id=quiz_id).pack()
+
+
+async def answer_quiz(sim: Sim, uid: int, quiz_id: int, answers: list[str]) -> list[TelegramMethod[Any]]:
+    calls = await sim.press(uid, start_cb(quiz_id))
+    assert "سؤال ۱ از ۲" in texts(calls)
+    for a in answers:
+        calls = await sim.send(uid, a)
+    return calls
+
+
+# ------------------------------------------------------------------------------------------ tests
+
+
+async def test_new_user_from_link_signs_up_in_two_steps_and_gets_the_quiz(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+
+    calls = await sim.send(NEWBIE, f"/start q_{code}")
+    out = texts(calls)
+    assert "گپ‌کوییز" in out and "جنسیتت" in out  # welcome + step 1 (sex)
+
+    calls = await sim.press(NEWBIE, OnboardCb(action="sex", value="male").pack())
+    assert "bio" in texts(calls)  # step 2 is the bio — no sex-preference step any more
+
+    calls = await sim.send(NEWBIE, "برنامه‌نویسم و عاشق سفر")
+    out = texts(calls)
+    assert S.ONBOARD_DONE in out
+    # The quiz from the link shows up right after signup, ready to start.
+    assert "کوییز مرموز" in out and "عاشق کتاب و کوه" in out
+    assert any(cb == start_cb(quiz_id) for _, cb, _ in buttons(calls))
+
+    async with sim.sm() as s:
+        u = await s.get(User, NEWBIE)
+        assert u is not None and u.see_pref == SeePref.BOTH and u.is_onboarded
+        assert u.referred_by == OWNER  # joining through a quiz link credits its owner
+
+
+async def test_pasted_link_opens_quiz_and_links_are_reusable(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim, PLAYER, pref=SeePref.MALE)  # filter doesn't block share links
+    await make_player(sim, PLAYER + 1)
+
+    for uid in (PLAYER, PLAYER + 1):  # the same link works for several users
+        calls = await sim.send(uid, f"ببین این کوییز رو https://t.me/{BOT_USERNAME}?start=q_{code} 😄")
+        assert "کوییز مرموز" in texts(calls), texts(calls)
+        assert any(cb == start_cb(quiz_id) for _, cb, _ in buttons(calls))
+
+    # Bare code works too.
+    assert "کوییز مرموز" in texts(await sim.send(PLAYER, f"q_{code}"))
+    # Unknown code → clear message.
+    assert S.SHARED_NOT_FOUND in texts(await sim.send(PLAYER, "q_doesnotexist"))
+    # Owner opening their own link.
+    async with sim.sm() as s, s.begin():
+        pass
+    assert S.SHARED_OWN in texts(await sim.send(OWNER, f"/start q_{code}"))
+
+
+async def test_two_attempts_then_reason_and_result_wording(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+
+    calls = await answer_quiz(sim, PLAYER, quiz_id, ["شیراز", "قرمز"])
+    out = texts(calls)
+    assert "قبول نشدی" in out
+    assert "از ۲ سؤال، به ۰ سؤال درست جواب دادی" in out
+    assert "حداقل ۲ جواب درست لازم بود" in out
+    assert any(cb == PlayCb(action="view", quiz_id=quiz_id).pack() for _, cb, _ in buttons(calls))
+
+    # Link still works: card shows 1 of 2 attempts used.
+    out = texts(await sim.send(PLAYER, f"/start q_{code}"))
+    assert "کوییز مرموز" in out and "۱ از ۲" in out
+
+    calls = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "قرمز"])
+    assert "به ۱ سؤال درست" in texts(calls) and "تمام شد" in texts(calls)
+
+    # Attempts used up → the link explains why.
+    out = texts(await sim.send(PLAYER, f"/start q_{code}"))
+    assert "همهٔ فرصت‌هایت" in out
+
+
+async def test_pass_shows_counts_contact_and_notifies_owner(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    await sim.send(PLAYER, f"/start q_{code}")
+    calls = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
+    out = texts(calls)
+    assert "قبول شدی" in out and "از ۲ سؤال، به ۲ سؤال درست جواب دادی" in out
+    assert "حداقل ۲ جواب درست لازم بود" in out
+    assert "@the_owner" in out and "عاشق کتاب و کوه" in out
+    owner_msgs = texts(sent_to(calls, OWNER))
+    assert "@user300" in owner_msgs and "برنامه‌نویس" in owner_msgs
+    # After passing, the link says you already unlocked this person.
+    assert "قبلاً قفل" in texts(await sim.send(PLAYER, f"/start q_{code}"))
+
+
+async def test_share_message_has_tappable_link(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    calls = await sim.press(OWNER, MyQuizCb(action="share", quiz_id=quiz_id).pack())
+    out = texts(calls)
+    link = f"https://t.me/{BOT_USERNAME}?start=q_{code}"
+    assert link in out
+    assert "<code>" not in out  # <code> makes Telegram copy the link instead of opening it
+    assert any(url and url.startswith("https://t.me/share/url") for _, _, url in buttons(calls))
+
+
+async def test_link_pasted_during_signup_opens_after_signup(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await sim.send(NEWBIE, "/start")
+    await sim.press(NEWBIE, OnboardCb(action="sex", value="female").pack())
+    out = texts(await sim.send(NEWBIE, f"https://t.me/{BOT_USERNAME}?start=q_{code}"))
+    assert S.ONBOARD_FIRST in out  # can't play before finishing signup…
+    out = texts(await sim.send(NEWBIE, "طراح گرافیک و عاشق گربه‌ها"))
+    assert S.ONBOARD_DONE in out and "کوییز مرموز" in out  # …and it opens right after
+
+
+async def test_history_lists_quiz_with_retry_button(sim: Sim) -> None:
+    quiz_id, _ = await make_owner_quiz(sim)
+    await make_player(sim)
+    await answer_quiz(sim, PLAYER, quiz_id, ["شیراز", "قرمز"])
+    calls = await sim.send(PLAYER, S.BTN_HISTORY)
+    out = texts(calls)
+    assert "کوییز " in out and "تلاش: ۱ از ۲" in out
+    assert any(cb == PlayCb(action="view", quiz_id=quiz_id).pack() for _, cb, _ in buttons(calls))
+
+
+async def test_rtl_guard_on_lines_starting_with_latin() -> None:
+    rlm = "‏"
+    for name in dir(S):
+        value = getattr(S, name)
+        if not name.isupper() or name.startswith("BTN_") or not isinstance(value, str):
+            continue
+        for line in value.split("\n"):
+            if S._first_strong_is_latin(line):
+                pytest.fail(f"{name}: line starts LTR without RLM: {line!r}")
+    assert S.PROFILE.count(rlm) >= 1  # "📝 bio تو" line is guarded
+
+
+async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> None:
+    from sqlalchemy import func, select
+
+    from bot.db.models import Attempt, Question
+    from bot.keyboards.callbacks import ProfileCb, UnlockCb
+
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])  # pass → connected
+
+    # Connections list has a remove button; removing hides it for this user only.
+    calls = await sim.send(PLAYER, S.BTN_UNLOCKS)
+    assert "@the_owner" in texts(calls)
+    remove = [cb for _, cb, _ in buttons(calls) if cb and cb.startswith("ul:")]
+    assert len(remove) == 1
+    calls = await sim.press(PLAYER, remove[0])
+    assert "@the_owner" not in texts(calls)
+    assert "@user300" in texts(await sim.send(OWNER, S.BTN_UNLOCKS))  # other side unaffected
+
+    # Owner deletes their account (soft).
+    await sim.press(OWNER, ProfileCb(action="delok").pack())
+    assert S.UNLOCKS_EMPTY in texts(await sim.send(PLAYER, S.BTN_UNLOCKS))
+    assert S.SHARED_NOT_FOUND in texts(await sim.send(PLAYER, f"/start q_{code}"))  # quiz looks deleted
+    async with sim.sm() as s:  # …but nothing was removed from the DB
+        assert (await s.execute(select(func.count()).select_from(Attempt))).scalar_one() == 1
+        assert (await s.execute(select(func.count()).select_from(Question))).scalar_one() == 2
+        owner = await s.get(User, OWNER)
+        assert owner is not None and owner.bio == "عاشق کتاب و کوه" and owner.deleted_at is not None
+
+    # Signing up again starts fresh: no old quizzes, no old connections.
+    out = texts(await sim.send(OWNER, "/start"))
+    assert "جنسیتت" not in out and "bio" in out  # sex stays locked → straight to bio
+    await sim.send(OWNER, "دوباره برگشتم و آماده‌ام")
+    assert S.MINE_EMPTY in texts(await sim.send(OWNER, S.BTN_MINE))
+    assert S.UNLOCKS_EMPTY in texts(await sim.send(OWNER, S.BTN_UNLOCKS))
+    _ = UnlockCb  # imported for clarity of the callback prefix used above

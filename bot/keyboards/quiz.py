@@ -51,7 +51,9 @@ def my_quizzes_kb(quizzes: list[Quiz]) -> InlineKeyboardMarkup:
     for q in quizzes:
         b.button(
             text=S.MINE_ITEM.format(
-                id=q.id, n=to_persian_digits(q.question_count), status=S.STATUS.get(q.status, q.status)
+                id=to_persian_digits(q.id),
+                n=to_persian_digits(q.question_count),
+                status=S.STATUS.get(q.status, q.status),
             ),
             callback_data=MyQuizCb(action="view", quiz_id=q.id),
         )
@@ -126,7 +128,10 @@ def history_kb(retry_ids: list[int]) -> InlineKeyboardMarkup | None:
         return None
     b = InlineKeyboardBuilder()
     for qid in retry_ids:
-        b.button(text=f"🔁 #{qid}", callback_data=PlayCb(action="view", quiz_id=qid))
+        b.button(
+            text=S.HISTORY_BTN.format(id=to_persian_digits(qid)),
+            callback_data=PlayCb(action="view", quiz_id=qid),
+        )
     b.adjust(3)
     return b.as_markup()
 
