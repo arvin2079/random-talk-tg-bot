@@ -441,7 +441,12 @@ async def test_province_filter_in_profile_and_feed(sim: Sim) -> None:
     # Pick only «تهران» → Isfahan owner's quiz is no longer offered.
     out = texts(await sim.press(PLAYER, ProfileCb(action="seeprov", value="thr").pack()))
     assert "✅ تهران" in str(buttons(await sim.press(PLAYER, ProfileCb(action="seeprov").pack())))
-    assert S.PLAY_NONE.split("\n")[0] in texts(await sim.send(PLAYER, S.BTN_PLAY))
+    out = await sim.send(PLAYER, S.BTN_PLAY)
+    assert S.PLAY_NONE.split("\n")[0] in texts(out)
+    # The empty feed explains the active filters and links straight to them.
+    assert "تهران" in texts(out) and S.PLAY_NONE_NARROW in texts(out)
+    assert ProfileCb(action="seeprov").pack() in [cb for _, cb, _ in buttons(out)]
+    assert ProfileCb(action="pref").pack() in [cb for _, cb, _ in buttons(out)]
     # Add «اصفهان» → offered again; «all» resets the filter.
     await sim.press(PLAYER, ProfileCb(action="seeprov", value="isf").pack())
     assert "کوییز مرموز" in texts(await sim.send(PLAYER, S.BTN_PLAY))

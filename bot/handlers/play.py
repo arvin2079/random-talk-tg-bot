@@ -5,15 +5,16 @@ from html import escape
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import Attempt, Bookmark, Quiz, Skip, User
-from bot.keyboards.callbacks import PlayCb
+from bot.db.models import Attempt, Bookmark, Quiz, SeePref, Skip, User
+from bot.keyboards.callbacks import PlayCb, ProfileCb
 from bot.keyboards.main import peer_kb
 from bot.keyboards.quiz import (
     bookmarks_kb,
@@ -24,6 +25,7 @@ from bot.keyboards.quiz import (
     play_next_kb,
     play_retry_kb,
 )
+from bot.provinces import PROVINCES, clean_selection
 from bot.provinces import name as province_name
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
@@ -105,6 +107,22 @@ async def show_card(
     return True
 
 
+def no_quiz_view(user: User) -> tuple[str, InlineKeyboardMarkup]:
+    """«Nothing to offer» with the user's current filters and buttons to change them."""
+    chosen = clean_selection(user.see_provinces)
+    provinces = "، ".join(PROVINCES[c] for c in chosen) if chosen else S.ALL_PROVINCES
+    narrow = user.see_pref != SeePref.BOTH or bool(chosen)
+    text = S.PLAY_NONE.format(
+        pref=S.PREF_LABEL.get(user.see_pref, S.PREF_LABEL[SeePref.BOTH]),
+        provinces=provinces,
+        hint=S.PLAY_NONE_NARROW if narrow else S.PLAY_NONE_WIDE,
+    )
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_EDIT_PREF, callback_data=ProfileCb(action="pref"))
+    b.button(text=S.BTN_EDIT_SEE_PROVINCES, callback_data=ProfileCb(action="seeprov"))
+    return text, b.as_markup()
+
+
 async def deal(
     target: Message,
     user: User,
@@ -125,7 +143,7 @@ async def deal(
             skip_cooldown_days=await rs.get_int("skip_cooldown_days"),
         )
         if picked is None:
-            text, markup = S.PLAY_NONE, None
+            text, markup = no_quiz_view(user)
         else:
             quiz, owner = picked
             text = card_text(quiz, owner, limit - used, 0, await max_attempts(rs))
