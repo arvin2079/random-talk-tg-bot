@@ -6,6 +6,7 @@ from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import provinces
@@ -52,9 +53,10 @@ async def menu_play(
     session: AsyncSession,
     rs: RuntimeSettings,
     limits: Limits,
+    redis: Redis,
 ) -> None:
     await _leave_flow(state)
-    await deal(message, user, session, rs, limits)
+    await deal(message, user, session, rs, limits, redis=redis, fresh=True)  # new random line
 
 
 @router.message(F.text == S.BTN_CREATE)

@@ -511,3 +511,43 @@ async def test_pass_shows_chosen_name_without_level(sim: Sim) -> None:
     calls = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
     out = texts(calls)
     assert "سارا" in out and "سطح" not in out and "امتیاز" not in out
+
+
+def card_quiz(calls: list[TelegramMethod[Any]]) -> int:
+    """The quiz id of the card in these calls (from its «start» button); 0 if there is no card."""
+    for _, cb, _ in buttons(calls):
+        if cb and cb.startswith("pl:start:"):
+            return PlayCb.unpack(cb).quiz_id
+    return 0
+
+
+async def test_prev_next_walk_the_same_line_and_play_starts_a_new_one(sim: Sim) -> None:
+    first, _ = await make_owner_quiz(sim)
+    async with sim.sm() as s, s.begin():
+        others = [await quiz_repo.create_quiz(s, OWNER, [(f"سؤال {i}؟", "جواب")], 1) for i in range(2)]
+    all_ids = {first, *(q.id for q in others)}
+    await make_player(sim)
+
+    out = await sim.send(PLAYER, S.BTN_PLAY)
+    a = card_quiz(out)
+    assert a in all_ids and S.BTN_PREV not in [t for t, _, _ in buttons(out)]  # start of the line
+    out = await sim.press(PLAYER, PlayCb(action="skip", quiz_id=a).pack())
+    b = card_quiz(out)
+    assert b in all_ids - {a} and S.BTN_PREV in [t for t, _, _ in buttons(out)]
+    # Back, then forward again: the same quiz comes next (the line is kept, not re-randomised).
+    assert card_quiz(await sim.press(PLAYER, PlayCb(action="prev", quiz_id=b).pack())) == a
+    assert card_quiz(await sim.press(PLAYER, PlayCb(action="skip", quiz_id=a).pack())) == b
+    # A double tap on «بعدی» must not crash (the same skip is recorded twice).
+    await sim.press(PLAYER, PlayCb(action="skip", quiz_id=b).pack())
+    out = await sim.press(PLAYER, PlayCb(action="skip", quiz_id=b).pack())
+    assert "مشکلی پیش آمد" not in texts(out)
+    c = (all_ids - {a, b}).pop()
+    # End of the line: «no more quizzes», with «قبلی» back into the line.
+    out = await sim.press(PLAYER, PlayCb(action="skip", quiz_id=c).pack())
+    assert card_quiz(out) == 0 and PlayCb(action="prev", quiz_id=0).pack() in [
+        cb for _, cb, _ in buttons(out)
+    ]
+    assert card_quiz(await sim.press(PLAYER, PlayCb(action="prev", quiz_id=0).pack())) == c
+    # «🎲 حل کوییز» starts a fresh line: no «قبلی» on its first card.
+    out = await sim.send(PLAYER, S.BTN_PLAY)
+    assert S.BTN_PREV not in [t for t, _, _ in buttons(out)]

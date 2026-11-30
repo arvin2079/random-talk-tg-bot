@@ -29,6 +29,7 @@ from bot.provinces import PROVINCES, clean_selection
 from bot.provinces import name as province_name
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
+from bot.services import feed_history
 from bot.services.judge import Judge, JudgeItem, JudgeUnavailable
 from bot.services.limits import Limits
 from bot.services.matching import (
@@ -107,7 +108,7 @@ async def show_card(
     return True
 
 
-def no_quiz_view(user: User) -> tuple[str, InlineKeyboardMarkup]:
+def no_quiz_view(user: User, *, can_go_back: bool = False) -> tuple[str, InlineKeyboardMarkup]:
     """«Nothing to offer» with the user's current filters and buttons to change them."""
     chosen = clean_selection(user.see_provinces)
     provinces = "، ".join(PROVINCES[c] for c in chosen) if chosen else S.ALL_PROVINCES
@@ -120,7 +121,33 @@ def no_quiz_view(user: User) -> tuple[str, InlineKeyboardMarkup]:
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_EDIT_PREF, callback_data=ProfileCb(action="pref"))
     b.button(text=S.BTN_EDIT_SEE_PROVINCES, callback_data=ProfileCb(action="seeprov"))
+    if can_go_back:
+        b.button(text=S.BTN_PREV, callback_data=PlayCb(action="prev", quiz_id=0))
+    b.adjust(2, 1)
     return text, b.as_markup()
+
+
+async def _line_card(
+    session: AsyncSession, user: User, rs: RuntimeSettings, limits: Limits, line: feed_history.Line, step: int
+) -> tuple[str, InlineKeyboardMarkup] | None:
+    """Move the cursor by `step` (+1/-1) along the stored line, dropping quizzes that are no longer
+    answerable. Returns the card, or None when the line has nothing in that direction."""
+    max_att = await max_attempts(rs)
+    while 0 <= line.pos + step < len(line.items):
+        idx = line.pos + step
+        picked = await get_eligible_quiz(session, user, line.items[idx], max_attempts=max_att)
+        if picked is None:
+            del line.items[idx]
+            if step < 0:
+                line.pos -= 1
+            continue
+        line.pos = idx
+        quiz, owner = picked
+        limit, used = await daily_limit(user, rs), await limits.used("attempt", user.id)
+        mine = await attempts_used(session, user.id, quiz.id)
+        text = card_text(quiz, owner, max(limit - used, 0), mine, max_att)
+        return text, play_card_kb(quiz.id, source="r", has_prev=line.pos > 0)
+    return None
 
 
 async def deal(
@@ -131,23 +158,43 @@ async def deal(
     limits: Limits,
     *,
     edit: bool = False,
+    redis: Redis | None = None,
+    fresh: bool = False,
+    current: int = 0,
 ) -> None:
+    """Show the next quiz of the user's line: one already in the line (after going back), else a new
+    random one that matches their filters. `fresh` starts a new line (a tap on «🎲 حل کوییز»)."""
     limit = await daily_limit(user, rs)
     used = await limits.used("attempt", user.id)
+    line = feed_history.Line()
+    if redis is not None and not fresh:
+        line = await feed_history.load(redis, user.id)
+        if current:
+            line.locate(current)
+    card: tuple[str, InlineKeyboardMarkup | None] | None = None
     if used >= limit:
-        text, markup = await _quota_text(user, rs, limits), None
+        card = await _quota_text(user, rs, limits), None
     else:
-        picked = await pick_random_quiz(
-            session,
-            user,
-            skip_cooldown_days=await rs.get_int("skip_cooldown_days"),
-        )
-        if picked is None:
-            text, markup = no_quiz_view(user)
-        else:
-            quiz, owner = picked
-            text = card_text(quiz, owner, limit - used, 0, await max_attempts(rs))
-            markup = play_card_kb(quiz.id, source="r")
+        card = await _line_card(session, user, rs, limits, line, +1)
+        if card is None:
+            picked = await pick_random_quiz(
+                session,
+                user,
+                skip_cooldown_days=await rs.get_int("skip_cooldown_days"),
+                exclude_ids=line.items,
+            )
+            if picked is None:
+                card = no_quiz_view(user, can_go_back=bool(line.items))
+                line.pos = len(line.items)  # past the end: «قبلی» returns to the last card
+            else:
+                quiz, owner = picked
+                line.append(quiz.id)
+                text = card_text(quiz, owner, limit - used, 0, await max_attempts(rs))
+                card = text, play_card_kb(quiz.id, source="r", has_prev=line.pos > 0)
+    if redis is not None:
+        await feed_history.save(redis, user.id, line)
+    assert card is not None
+    text, markup = card
     if edit:
         await target.edit_text(text, reply_markup=markup)
     else:
@@ -156,12 +203,40 @@ async def deal(
 
 @router.callback_query(PlayCb.filter(F.action == "next"))
 async def cb_next(
-    cb: CallbackQuery, user: User, session: AsyncSession, rs: RuntimeSettings, limits: Limits
+    cb: CallbackQuery, user: User, session: AsyncSession, rs: RuntimeSettings, limits: Limits, redis: Redis
 ) -> None:
     await cb.answer()
     if isinstance(cb.message, Message):
         await cb.message.edit_reply_markup(reply_markup=None)
-        await deal(cb.message, user, session, rs, limits)
+        await deal(cb.message, user, session, rs, limits, redis=redis)
+
+
+@router.callback_query(PlayCb.filter(F.action == "prev"))
+async def cb_prev(
+    cb: CallbackQuery,
+    callback_data: PlayCb,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    redis: Redis,
+) -> None:
+    """Back along the current line (skipping quizzes that can't be answered any more)."""
+    line = await feed_history.load(redis, user.id)
+    card = None
+    if callback_data.quiz_id == 0:  # from the «no more quizzes» message at the end of the line
+        line.pos = len(line.items)
+        card = await _line_card(session, user, rs, limits, line, -1)
+    elif callback_data.quiz_id in line.items:
+        line.locate(callback_data.quiz_id)
+        card = await _line_card(session, user, rs, limits, line, -1)
+    await feed_history.save(redis, user.id, line)
+    if card is None:
+        await cb.answer(S.NO_PREVIOUS, show_alert=True)
+        return
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await cb.message.edit_text(card[0], reply_markup=card[1])
 
 
 @router.callback_query(PlayCb.filter(F.action == "skip"))
@@ -172,18 +247,24 @@ async def cb_skip(
     session: AsyncSession,
     rs: RuntimeSettings,
     limits: Limits,
+    redis: Redis,
 ) -> None:
     if not await limits.try_consume("skip", user.id, await rs.get_int("daily_skips")):
         await cb.answer(S.SKIP_LIMIT, show_alert=True)
         return
     await cb.answer()
     if await session.get(Quiz, callback_data.quiz_id) is not None:
-        await session.merge(
-            Skip(user_id=user.id, quiz_id=callback_data.quiz_id, skipped_at=datetime.now(UTC))
-        )
-        await session.flush()
+        try:
+            async with session.begin_nested():  # a double tap may insert the same skip twice
+                await session.merge(
+                    Skip(user_id=user.id, quiz_id=callback_data.quiz_id, skipped_at=datetime.now(UTC))
+                )
+        except IntegrityError:
+            pass
     if isinstance(cb.message, Message):
-        await deal(cb.message, user, session, rs, limits, edit=True)
+        await deal(
+            cb.message, user, session, rs, limits, edit=True, redis=redis, current=callback_data.quiz_id
+        )
 
 
 @router.callback_query(PlayCb.filter(F.action == "save"))
@@ -194,6 +275,7 @@ async def cb_save(
     session: AsyncSession,
     rs: RuntimeSettings,
     limits: Limits,
+    redis: Redis,
 ) -> None:
     # Only quizzes the user could actually answer can be saved (callback data is untrusted).
     max_att = await max_attempts(rs)
@@ -219,7 +301,9 @@ async def cb_save(
     await cb.answer(S.SAVED, show_alert=True)
     if isinstance(cb.message, Message):
         if callback_data.src == "r":
-            await deal(cb.message, user, session, rs, limits, edit=True)
+            await deal(
+                cb.message, user, session, rs, limits, edit=True, redis=redis, current=callback_data.quiz_id
+            )
         else:
             await show_card(
                 cb.message, user, session, rs, limits, callback_data.quiz_id, edit=True, source="v"

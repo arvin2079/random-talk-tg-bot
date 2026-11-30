@@ -22,7 +22,7 @@ class MyQuizCb(CallbackData, prefix="mq"):
 
 
 class PlayCb(CallbackData, prefix="pl"):
-    action: str  # next | start | skip | cancel | retry | save | unsave | saved | open | view | history
+    action: str  # next | prev | start | skip | cancel | retry | save | unsave | saved | open | view | history
     quiz_id: int = 0
     src: str = ""  # where a card was shown: r=random feed, s=saved list, v=history/share link
 

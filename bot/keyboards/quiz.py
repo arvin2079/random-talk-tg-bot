@@ -96,14 +96,18 @@ def choose_question_kb(quiz_id: int, questions: list[Question]) -> InlineKeyboar
     return b.as_markup()
 
 
-def play_card_kb(quiz_id: int, *, saved: bool = False, source: str = "r") -> InlineKeyboardMarkup:
+def play_card_kb(
+    quiz_id: int, *, saved: bool = False, source: str = "r", has_prev: bool = False
+) -> InlineKeyboardMarkup:
     """source: r=random feed, s=saved list, v=history/share link."""
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_START, callback_data=PlayCb(action="start", quiz_id=quiz_id))
     if source == "r":
+        if has_prev:
+            b.button(text=S.BTN_PREV, callback_data=PlayCb(action="prev", quiz_id=quiz_id))
         b.button(text=S.BTN_SKIP, callback_data=PlayCb(action="skip", quiz_id=quiz_id))
         b.button(text=S.BTN_SAVE, callback_data=PlayCb(action="save", quiz_id=quiz_id, src="r"))
-        b.adjust(2, 1)
+        b.adjust(1, 2 if has_prev else 1, 1)
     elif source == "s":
         b.button(text=S.BTN_UNSAVE, callback_data=PlayCb(action="unsave", quiz_id=quiz_id))
         b.button(text=S.BTN_BACK, callback_data=PlayCb(action="saved"))

@@ -8,6 +8,7 @@ Attempt rules:
   history list, saved list or a share link.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -89,11 +90,14 @@ def eligibility_conditions(
 
 
 async def pick_random_quiz(
-    session: AsyncSession, user: User, *, skip_cooldown_days: int
+    session: AsyncSession, user: User, *, skip_cooldown_days: int, exclude_ids: Sequence[int] = ()
 ) -> tuple[Quiz, User] | None:
+    """A random quiz matching the user's filters; `exclude_ids` = quizzes already in the current line."""
     conds = eligibility_conditions(
         user, now=datetime.now(UTC), max_attempts=1, random_feed=True, skip_cooldown_days=skip_cooldown_days
     )
+    if exclude_ids:
+        conds.append(Quiz.id.not_in(list(exclude_ids)))
     stmt = (
         select(Quiz, User).join(User, User.id == Quiz.owner_id).where(*conds).order_by(func.random()).limit(1)
     )
