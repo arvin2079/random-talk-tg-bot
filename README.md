@@ -1,4 +1,4 @@
-# Random Talk bot
+# GapQuiz bot
 
 A Persian Telegram bot that connects strangers through questions. Users write a bio and create quizzes:
 their own questions, their own answers, and how many correct answers are needed to pass. Other users
@@ -24,7 +24,7 @@ docker compose logs -f bot
 - The bot uses long polling, so the server needs no open ports.
 - Postgres and Redis sit on an internal Docker network and can't be reached from outside.
 - A compressed backup (`pg_dump`) is written to `./backups` every day and kept for 14 days. To restore one:
-  `docker compose exec -T postgres pg_restore -U randomtalk -d randomtalk --clean < backups/<file>.dump`
+  `docker compose exec -T postgres pg_restore -U gapquiz -d gapquiz --clean < backups/<file>.dump`
 
 ### Admin panel
 

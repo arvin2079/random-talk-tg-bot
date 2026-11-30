@@ -72,7 +72,7 @@ async def main() -> None:
     assert config.admin_alert_chat_id is not None
     alerter = Alerter(bot, redis, config.admin_alert_chat_id)
     membership = MembershipService(bot, redis, sm, alerter)
-    http = httpx.AsyncClient(headers={"User-Agent": "random-talk-bot/1.0"})
+    http = httpx.AsyncClient(headers={"User-Agent": "gapquiz-bot/1.0"})
 
     async def _cap() -> int:
         return await rs.get_int("ai_daily_cap")

@@ -1,4 +1,4 @@
-name: random-talk
+name: gapquiz
 
 x-logging: &logging
   driver: json-file
@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://randomtalk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/randomtalk
+      DATABASE_URL: postgresql+asyncpg://gapquiz:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/gapquiz
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/0
     depends_on:
       postgres: { condition: service_healthy }
@@ -27,12 +27,12 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: randomtalk
+      POSTGRES_USER: gapquiz
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
-      POSTGRES_DB: randomtalk
+      POSTGRES_DB: gapquiz
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U randomtalk -d randomtalk"]
+      test: ["CMD-SHELL", "pg_isready -U gapquiz -d gapquiz"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -62,8 +62,8 @@ services:
     restart: unless-stopped
     environment:
       PGHOST: postgres
-      PGUSER: randomtalk
-      PGDATABASE: randomtalk
+      PGUSER: gapquiz
+      PGDATABASE: gapquiz
       PGPASSWORD: ${POSTGRES_PASSWORD:?}
       BACKUP_KEEP_DAYS: "14"
     volumes:

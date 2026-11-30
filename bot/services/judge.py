@@ -168,7 +168,7 @@ class Judge:
                 },
             ],
         }
-        headers = {"Authorization": f"Bearer {self._api_key}", "X-Title": "Random Talk Bot"}
+        headers = {"Authorization": f"Bearer {self._api_key}", "X-Title": "GapQuiz Bot"}
         expected = [i for i, _ in numbered]
 
         for attempt in range(self._max_retries + 1):
