@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from bot.config import DashboardConfig
-from bot.db.models import Attempt, Base, Report, User
+from bot.db.models import Attempt, Base, QuizAsset, Report, User
 from bot.repo import quizzes as quiz_repo
 from dashboard.app import create_app
 from dashboard.fmt import gregorian_to_jalali
@@ -46,6 +46,9 @@ async def client(tmp_path: Any) -> AsyncIterator[httpx.AsyncClient]:
                 Attempt(quiz_id=q.id, user_id=3, owner_id=1, answers=["x", "y"], verdicts=[False, False],
                         correct_count=0, total=2, passed=False, created_at=now - timedelta(days=10)),
                 Report(reporter_id=1, target_id=3, reason="abuse", status="open"),
+                QuizAsset(quiz_id=q.id, owner_id=1, kind="prize", media="text", text="کد تخفیف SECRET1",
+                          deleted_at=now, deleted_by="owner"),
+                QuizAsset(quiz_id=q.id, owner_id=1, kind="banner", media="photo", file_id="F1"),
             ]
         )  # fmt: skip
     config = DashboardConfig(
@@ -57,7 +60,9 @@ async def client(tmp_path: Any) -> AsyncIterator[httpx.AsyncClient]:
         dashboard_password_hash=hash_password(PASSWORD),
         dashboard_cookie_secure=False,
     )
-    app = create_app(config, deps={"redis": FakeRedis(), "sm": sm, "bot": Bot("1:TEST")})
+    app = create_app(
+        config, deps={"redis": FakeRedis(), "sm": sm, "bot": Bot("1:TEST"), "bot_username": "gapquiz_bot"}
+    )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
@@ -159,3 +164,16 @@ async def test_sources_page_counts_campaigns(client: httpx.AsyncClient) -> None:
     assert "کمپین: insta1" in html and "قبل از ردیابی" in html and "?start=src_" in html
     only = (await client.get("/users?source=src:insta1")).text
     assert "owner_one" in only and "player_two" not in only
+
+
+async def test_quiz_page_keeps_deleted_prizes_and_admin_can_remove(client: httpx.AsyncClient) -> None:
+    await login(client)
+    html = (await client.get("/quizzes/1")).text
+    assert "کد تخفیف SECRET1" in html and "حذف‌شده (سازنده)" in html  # still visible to the admin
+    token = re.search(r'name="csrf" value="([^"]+)"', html)
+    assert token
+    r = await client.post("/assets/2/remove", data={"csrf": token.group(1)})
+    assert r.status_code == 303
+    assert "حذف‌شده (مدیر)" in (await client.get("/quizzes/1")).text
+    assert (await client.get("/assets/1")).status_code == 404  # a text prize has no file to stream
+    assert (await client.post("/assets/2/remove", data={"csrf": "bad"})).status_code == 303  # CSRF → login

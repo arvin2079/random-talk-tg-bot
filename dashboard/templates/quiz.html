@@ -37,8 +37,23 @@
   <div class="card-head"><h2>سؤال‌ها و جواب‌های سازنده</h2></div>
   <table class="table">
     <thead><tr><th>#</th><th>سؤال</th><th>جواب درست</th></tr></thead>
-    {% for x in questions %}<tr><td>{{ x.position|fa }}</td><td class="pre">{{ x.text }}</td><td class="pre"><b>{{ x.answer }}</b>{% if x.choices %}<br><span class="badge">🔘 چندگزینه‌ای</span> {% for c in x.choices %}{% if c != x.answer %}<span class="muted">{{ c }}</span>{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}{% endif %}</td></tr>
+    {% for x in all_questions %}<tr class="{{ 'muted' if x.deleted_at }}"><td>{{ x.position|fa }}{% if x.deleted_at %}<br><span class="badge gray">حذف‌شده {{ x.deleted_at|jdate }}</span>{% endif %}</td><td class="pre">{{ x.text }}</td><td class="pre"><b>{{ x.answer }}</b>{% if x.choices %}<br><span class="badge">🔘 چندگزینه‌ای</span> {% for c in x.choices %}{% if c != x.answer %}<span class="muted">{{ c }}</span>{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}{% endif %}</td></tr>
     {% else %}<tr><td colspan="3" class="empty">سؤالی ثبت نشده.</td></tr>{% endfor %}
+  </table>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>🖼 بنر و 🎁 جایزه (همهٔ نسخه‌ها، حتی حذف‌شده‌ها)</h2></div>
+  <table class="table">
+    <thead><tr><th>نوع</th><th>محتوا</th><th>ثبت</th><th>وضعیت</th><th>آرشیو</th><th></th></tr></thead>
+    {% for x in assets %}<tr class="{{ 'muted' if x.deleted_at }}">
+      <td class="nowrap">{{ '🖼 بنر' if x.kind == 'banner' else '🎁 جایزه' }}<br><small>{{ x.media }}</small></td>
+      <td class="pre">{% if x.file_id %}<a href="/assets/{{ x.id }}" target="_blank" rel="noopener">{{ '👀 دیدن عکس' if x.media == 'photo' else '⬇️ دانلود ' ~ (x.file_name or 'فایل') }}</a>{% if x.size %} <small class="muted">({{ (x.size // 1024)|fa }} KB)</small>{% endif %}{% if x.text %}<br>{{ x.text }}{% endif %}{% else %}{{ x.text }}{% endif %}</td>
+      <td class="nowrap">{{ x.created_at|jdt }}</td>
+      <td class="nowrap">{% if x.deleted_at %}<span class="badge gray">حذف‌شده ({{ {'owner': 'سازنده', 'replaced': 'جایگزین شد', 'admin': 'مدیر'}.get(x.deleted_by, x.deleted_by) }})</span><br><small>{{ x.deleted_at|jdt }}</small>{% else %}<span class="badge green">فعال</span>{% endif %}</td>
+      <td class="mono">{{ x.archive_message_id or '—' }}</td>
+      <td>{% if not x.deleted_at %}<form method="post" action="/assets/{{ x.id }}/remove" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="small ghost danger-text">حذف از دسترس</button></form>{% endif %}</td>
+    </tr>{% else %}<tr><td colspan="6" class="empty">بنر یا جایزه‌ای ثبت نشده.</td></tr>{% endfor %}
   </table>
 </section>
 

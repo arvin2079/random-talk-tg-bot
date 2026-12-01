@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from aiogram import Bot
 from fastapi import FastAPI, Request
@@ -21,9 +22,10 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 
 from bot import strings_fa as S
 from bot.config import DashboardConfig
-from bot.db.models import Attempt, Quiz, QuizStatus, RequiredChat, Sex, User
+from bot.db.models import Attempt, Question, Quiz, QuizAsset, QuizStatus, RequiredChat, Sex, User
 from bot.db.session import make_engine, make_sessionmaker
 from bot.provinces import PROVINCES
+from bot.repo import assets as asset_repo
 from bot.repo import attempts as attempt_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo import reports as report_repo
@@ -38,6 +40,7 @@ from dashboard.fmt import fa as fa_digits
 from dashboard.security import LoginGuard, LoginResult, Session, SessionStore, csrf_ok, verify_password_async
 
 log = logging.getLogger("dashboard")
+TELEGRAM_DOWNLOAD_LIMIT = 20 * 1024 * 1024  # Bot API getFile limit
 HERE = Path(__file__).parent
 COOKIE = "gq_session"
 LOGIN_CSRF_COOKIE = "gq_login_csrf"
@@ -60,6 +63,7 @@ FLASH = {
     "invalid": "❌ مقدار نامعتبر.",
     "banned": "🔨 کاربر بن شد؛ دیگر نمی‌تواند از ربات استفاده کند و سؤال‌هایش مخفی شد.",
     "unbanned": "♻️ بن کاربر برداشته شد.",
+    "asset_removed": "🗑 بنر/جایزه از دسترس کاربران خارج شد (در تاریخچه می‌ماند).",
     "revoked": "🚫 دسترسی این کاربر به این سؤال لغو شد (آشنایی حذف شد).",
     "bad_login": "نام کاربری یا رمز عبور اشتباه است.",
     "locked": "⛔️ به دلیل تلاش‌های ناموفق زیاد، ورود از این آدرس موقتاً مسدود است.",
@@ -123,6 +127,8 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
             alerter=Alerter(bot, redis, config.admin_alert_chat_id),
             tasks=set(),
         )
+        if deps and deps.get("bot_username"):
+            state["bot_username"] = deps["bot_username"]
         yield
         if engine is not None:
             await bot.session.close()
@@ -271,6 +277,16 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
             request, "home.html", sess, stats=data, days=days, peak=peak, top=top, recent=recent, nav="home"
         )
 
+    async def bot_username() -> str:
+        """Asked from Telegram once (3 s limit), then cached; a fallback keeps the page working."""
+        if "bot_username" not in state:
+            try:
+                me = await asyncio.wait_for(state["bot"].me(), timeout=3)
+                state["bot_username"] = me.username or "gapquiz_bot"
+            except Exception:
+                return "gapquiz_bot"
+        return str(state["bot_username"])
+
     # ------------------------------------------------------------ acquisition sources
     @app.get("/sources", response_class=HTMLResponse)
     async def sources(request: Request) -> Response:
@@ -280,15 +296,8 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
         since = datetime.now(UTC) - timedelta(days=days) if days else None
         async with db()() as s:
             rows = await queries.source_stats(s, since)
-        if "bot_username" not in state:
-            try:
-                state["bot_username"] = (await state["bot"].me()).username or "gapquiz_bot"
-            except Exception:
-                return render(
-                    request, "sources.html", sess, rows=rows, period=period, bot="gapquiz_bot", nav="sources"
-                )
         return render(
-            request, "sources.html", sess, rows=rows, period=period, bot=state["bot_username"], nav="sources"
+            request, "sources.html", sess, rows=rows, period=period, bot=await bot_username(), nav="sources"
         )
 
     # ------------------------------------------------------------ required chats
@@ -543,6 +552,16 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
                 return redirect("/quizzes", "invalid")
             owner = await s.get(User, quiz.owner_id)
             questions = await quiz_repo.get_questions(s, quiz.id)
+            all_questions = list(
+                (
+                    await s.execute(
+                        select(Question)
+                        .where(Question.quiz_id == quiz.id)
+                        .order_by(Question.position, Question.id)
+                    )
+                ).scalars()
+            )
+            assets = await asset_repo.history(s, quiz.id)
             attempts = await attempt_repo.for_quiz(s, quiz.id)
         return render(
             request,
@@ -551,9 +570,56 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
             quiz=quiz,
             owner=owner,
             questions=questions,
+            all_questions=all_questions,
+            assets=assets,
             attempts=attempts,
             nav="quizzes",
         )
+
+    # ------------------------------------------------------------ banners / prizes (audit)
+    @app.get("/assets/{asset_id}")
+    async def asset_file(request: Request, asset_id: int) -> Response:
+        """Stream a banner/prize file from Telegram (never stored here). Images open inline; anything
+        else downloads as an attachment, so an uploaded HTML/SVG can't run in the dashboard."""
+        await auth(request)
+        async with db()() as s:
+            asset = await s.get(QuizAsset, asset_id)
+        if asset is None or not asset.file_id:
+            return Response("not found", status_code=404)
+        if asset.size and asset.size > TELEGRAM_DOWNLOAD_LIMIT:
+            return Response(
+                "فایل بزرگ‌تر از ۲۰ مگابایت است؛ از کانال آرشیو یا خود تلگرام ببینید.".encode(),
+                status_code=413,
+                media_type="text/plain; charset=utf-8",
+            )
+        try:
+            bot: Bot = state["bot"]
+            tg_file = await bot.get_file(asset.file_id)
+            buf = await bot.download_file(tg_file.file_path or "")
+            data = buf.read() if buf is not None else b""
+        except Exception:
+            log.warning("could not fetch asset %s from Telegram", asset_id, exc_info=True)
+            return Response("Telegram unavailable", status_code=502)
+        is_image = asset.media == "photo"
+        media_type = "image/jpeg" if is_image else "application/octet-stream"
+        name = (asset.file_name or f"asset-{asset.id}").replace('"', "")
+        headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"}
+        if not is_image:
+            headers["Content-Disposition"] = f'attachment; filename="{quote(name)}"'
+        return Response(data, media_type=media_type, headers=headers)
+
+    @app.post("/assets/{asset_id}/remove")
+    async def asset_remove(request: Request, asset_id: int) -> Response:
+        _, form = await auth_post(request)
+        async with db()() as s, s.begin():
+            asset = await s.get(QuizAsset, asset_id)
+            if asset is None:
+                return redirect("/quizzes", "invalid")
+            if asset.deleted_at is None:
+                asset.deleted_at, asset.deleted_by = datetime.now(UTC), "admin"
+            quiz_id = asset.quiz_id
+        log.info("admin removed asset %s", asset_id)
+        return redirect(f"/quizzes/{quiz_id}", "asset_removed")
 
     @app.post("/quizzes/{quiz_id}/action")
     async def quiz_action(request: Request, quiz_id: int) -> Response:

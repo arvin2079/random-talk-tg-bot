@@ -15,11 +15,13 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
+from bot.config import Config
 from bot.db.models import (
     CHOICE_MAX_LEN,
     MAX_CHOICES,
     MIN_CHOICES,
     TITLE_MAX_LEN,
+    AssetKind,
     Question,
     Quiz,
     QuizStatus,
@@ -31,14 +33,19 @@ from bot.keyboards.callbacks import EdCb, HubCb, MyQuizCb
 from bot.keyboards.editor import back_kb, confirm_kb, setk_kb
 from bot.keyboards.main import with_home
 from bot.keyboards.quiz import share_kb
+from bot.repo import assets as asset_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
 from bot.services import panel
+from bot.services.assets import archive as archive_asset
+from bot.services.assets import send as send_asset
 from bot.services.text import validate_text
 from bot.states import EditQuiz
 from bot.views import fa, text_error
 
 router = Router(name="quiz_mine")
+
+PRIZE_TEXT_MAX = 1000
 
 
 # ---------------------------------------------------------------- list
@@ -210,6 +217,9 @@ async def cb_editor(
         await cb.answer(S.ED_SAVED)
         await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
         return
+    if a in {"asset", "aset", "aview", "adel"}:
+        await _asset_action(cb, state, session, quiz, a, 1 if callback_data.o == 1 else 0)
+        return
 
     # ---- question level
     q = await quiz_repo.get_question(session, quiz, callback_data.q)
@@ -333,6 +343,31 @@ async def _option_action(
         await session.flush()
         await cb.answer(S.ED_SAVED)
         await ev.show(msg, await ev.question_view(session, quiz, q), edit=True)
+
+
+async def _asset_action(
+    cb: CallbackQuery, state: FSMContext, session: AsyncSession, quiz: Quiz, a: str, which: int
+) -> None:
+    msg = cb.message
+    assert isinstance(msg, Message)
+    kind = ev.KINDS[which]
+    back = EdCb(action="asset", quiz=quiz.id, o=which)
+    if a == "asset":
+        await cb.answer()
+        await ev.show(msg, await ev.asset_view(session, quiz, which), edit=True)
+    elif a == "aset":
+        prompt = S.ASK_BANNER if which == 0 else S.ASK_PRIZE
+        await _prompt(cb, state, EditQuiz.banner if which == 0 else EditQuiz.prize, quiz, None, prompt, back)
+    elif a == "aview":
+        asset = await asset_repo.current(session, quiz.id, kind)
+        await cb.answer()
+        if asset is not None and msg.bot is not None:
+            await send_asset(msg.bot, msg.chat.id, asset)
+    elif a == "adel":
+        # Soft: the file stays on Telegram and the row stays in the DB, tagged as removed by the owner.
+        await asset_repo.remove(session, quiz.id, kind, by="owner")
+        await cb.answer(S.ASSET_REMOVED)
+        await ev.show(msg, await ev.asset_view(session, quiz, which), edit=True)
 
 
 async def _send_share(msg: Message, quiz: Quiz) -> None:
@@ -477,3 +512,32 @@ async def on_option_text(message: Message, state: FSMContext, user: User, sessio
     q.choices = choices
     await session.flush()
     await _saved(message, state, await ev.question_view(session, quiz, q, S.ED_SAVED))
+
+
+@router.message(EditQuiz.banner)
+@router.message(EditQuiz.prize)
+async def on_asset(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, config: Config | None = None
+) -> None:
+    got = await _input(message, state, user, session)
+    if got is None:
+        return
+    quiz = got[0]
+    banner = await state.get_state() == EditQuiz.banner.state
+    kind = AssetKind.BANNER if banner else AssetKind.PRIZE
+    asset = asset_repo.from_message(message, kind=kind, text_max=PRIZE_TEXT_MAX)
+    if asset is None:
+        await message.answer(S.BANNER_NEED_PHOTO if banner else S.PRIZE_UNSUPPORTED)
+        return
+    if asset.media == "text":
+        text, err = validate_text(asset.text, min_len=1, max_len=PRIZE_TEXT_MAX, forbid_links=False)
+        if err:
+            await message.answer(text_error(err, min_len=1, max_len=PRIZE_TEXT_MAX))
+            return
+        asset.text = text
+    await asset_repo.put(session, quiz, asset)
+    if message.bot is not None:
+        note = S.ARCHIVE_NOTE.format(kind=kind, quiz=quiz.id, owner=user.id, username=user.username or "—")
+        await archive_asset(message.bot, config.archive_chat_id if config else None, asset, note)
+    await session.flush()
+    await _saved(message, state, await ev.asset_view(session, quiz, 0 if banner else 1, S.ASSET_SAVED))

@@ -1,12 +1,13 @@
+import contextlib
 import logging
 from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InputMediaPhoto, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from redis.asyncio import Redis
 from sqlalchemy import func, select, update
@@ -14,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import Attempt, Bookmark, Question, Quiz, SeePref, Skip, User
+from bot.db.models import AssetKind, Attempt, Bookmark, Question, Quiz, SeePref, Skip, User
 from bot.keyboards.callbacks import PlayCb, ProfileCb
 from bot.keyboards.main import peer_kb, with_home
 from bot.keyboards.quiz import (
@@ -30,9 +31,11 @@ from bot.keyboards.quiz import (
 )
 from bot.provinces import PROVINCES, clean_selection
 from bot.provinces import name as province_name
+from bot.repo import assets as asset_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
 from bot.services import feed_history, panel
+from bot.services.assets import send as send_asset
 from bot.services.judge import Judge, JudgeItem, JudgeUnavailable
 from bot.services.limits import Limits
 from bot.services.matching import (
@@ -68,12 +71,26 @@ async def max_attempts(rs: RuntimeSettings) -> int:
     return await rs.get_int("max_attempts_per_quiz")
 
 
-def card_text(quiz: Quiz, owner: User, left: int, mine: int, max_att: int) -> str:
+CAPTION_MAX = 1024  # Telegram's limit for a photo caption
+
+
+def card_text(
+    quiz: Quiz,
+    owner: User,
+    left: int,
+    mine: int,
+    max_att: int,
+    *,
+    has_prize: bool = False,
+    bio_max: int | None = None,
+) -> str:
+    bio = short(owner.bio or "—", bio_max) if bio_max else escape(owner.bio or "—")  # always escaped
     return S.PLAY_CARD.format(
         title=quiz_title(quiz),
+        prize=S.CARD_PRIZE if has_prize else "",
         sex=S.SEX_ICON.get(owner.sex or "", "❔"),
         province=province_name(owner.province) or S.NO_PROVINCE,
-        bio=escape(owner.bio or "—"),  # owner text → always HTML-escaped
+        bio=bio,
         n=fa(quiz.question_count),
         k=fa(quiz.min_correct),
         attempts=fa(quiz.attempts_count),
@@ -82,6 +99,51 @@ def card_text(quiz: Quiz, owner: User, left: int, mine: int, max_att: int) -> st
         max=fa(max_att),
         left=fa(max(left, 0)),
     ) + S.ATTEMPTS_NOTE.format(max=fa(max_att))
+
+
+async def build_card(
+    session: AsyncSession, quiz: Quiz, owner: User, left: int, mine: int, max_att: int, *, prefix: str = ""
+) -> tuple[str, str | None]:
+    """Card text + the banner's file id (if any). With a banner the text is a photo caption, so a long
+    «message for others» is shortened to fit; if it still can't fit, the card goes out without it."""
+    banner = await asset_repo.current(session, quiz.id, AssetKind.BANNER)
+    has_prize = await asset_repo.current(session, quiz.id, AssetKind.PRIZE) is not None
+    text = prefix + card_text(quiz, owner, left, mine, max_att, has_prize=has_prize)
+    if banner is None:
+        return text, None
+    if len(text) > CAPTION_MAX:
+        bio_len = len(owner.bio or "")
+        keep = bio_len - (len(text) - CAPTION_MAX) - 10
+        if keep < 40:
+            return text, None
+        text = prefix + card_text(quiz, owner, left, mine, max_att, has_prize=has_prize, bio_max=keep)
+    return text, banner.file_id
+
+
+async def put_text(target: Message, text: str, markup: Any, *, edit: bool) -> Message | None:
+    """Edit a text message in place; a photo card can't become text, so it's replaced instead."""
+    if edit and not target.photo:
+        await target.edit_text(text, reply_markup=markup)
+        return None
+    if edit:
+        with contextlib.suppress(TelegramBadRequest):
+            await target.delete()
+    return await target.answer(text, reply_markup=markup)
+
+
+async def put_card(
+    target: Message, text: str, markup: Any, banner: str | None, *, edit: bool
+) -> Message | None:
+    """Show a quiz card: a photo with caption when the quiz has a banner, else plain text."""
+    if banner is None:
+        return await put_text(target, text, markup, edit=edit)
+    if edit and target.photo:
+        await target.edit_media(InputMediaPhoto(media=banner, caption=text), reply_markup=markup)
+        return None
+    if edit:
+        with contextlib.suppress(TelegramBadRequest):
+            await target.delete()
+    return await target.answer_photo(banner, caption=text, reply_markup=markup)
 
 
 async def show_card(
@@ -104,14 +166,11 @@ async def show_card(
     left = await daily_limit(user, rs) - await limits.used("attempt", user.id)
     bm = await session.get(Bookmark, (user.id, quiz.id))
     saved = bm is not None and bm.removed_at is None
-    text = card_text(quiz, owner, left, await attempts_used(session, user.id, quiz.id), max_att)
-    if await session.scalar(select(connected_with(user.id, owner.id))):
-        text = S.ALREADY_CONNECTED_NOTE + "\n\n" + text  # allowed, but say so before they start
-    markup = play_card_kb(quiz.id, saved=saved, source=source)
-    if edit:
-        await target.edit_text(text, reply_markup=markup)
-    else:
-        await target.answer(text, reply_markup=markup)
+    connected = await session.scalar(select(connected_with(user.id, owner.id)))
+    prefix = S.ALREADY_CONNECTED_NOTE + "\n\n" if connected else ""  # allowed, but say so first
+    mine = await attempts_used(session, user.id, quiz.id)
+    text, banner = await build_card(session, quiz, owner, left, mine, max_att, prefix=prefix)
+    await put_card(target, text, play_card_kb(quiz.id, saved=saved, source=source), banner, edit=edit)
     return True
 
 
@@ -136,7 +195,7 @@ def no_quiz_view(user: User, *, can_go_back: bool = False) -> tuple[str, InlineK
 
 async def _line_card(
     session: AsyncSession, user: User, rs: RuntimeSettings, limits: Limits, line: feed_history.Line, step: int
-) -> tuple[str, InlineKeyboardMarkup] | None:
+) -> tuple[str, InlineKeyboardMarkup, str | None] | None:
     """Move the cursor by `step` (+1/-1) along the stored line, dropping quizzes that are no longer
     answerable. Returns the card, or None when the line has nothing in that direction."""
     max_att = await max_attempts(rs)
@@ -152,8 +211,8 @@ async def _line_card(
         quiz, owner = picked
         limit, used = await daily_limit(user, rs), await limits.used("attempt", user.id)
         mine = await attempts_used(session, user.id, quiz.id)
-        text = card_text(quiz, owner, max(limit - used, 0), mine, max_att)
-        return text, play_card_kb(quiz.id, source="r", has_prev=line.pos > 0)
+        text, banner = await build_card(session, quiz, owner, max(limit - used, 0), mine, max_att)
+        return text, play_card_kb(quiz.id, source="r", has_prev=line.pos > 0), banner
     return None
 
 
@@ -178,9 +237,9 @@ async def deal(
         line = await feed_history.load(redis, user.id)
         if current:
             line.locate(current)
-    card: tuple[str, InlineKeyboardMarkup | None] | None = None
+    card: tuple[str, InlineKeyboardMarkup | None, str | None] | None = None
     if used >= limit:
-        card = await _quota_text(user, rs, limits), None
+        card = await _quota_text(user, rs, limits), None, None
     else:
         card = await _line_card(session, user, rs, limits, line, +1)
         if card is None:
@@ -191,21 +250,18 @@ async def deal(
                 exclude_ids=line.items,
             )
             if picked is None:
-                card = no_quiz_view(user, can_go_back=bool(line.items))
+                card = (*no_quiz_view(user, can_go_back=bool(line.items)), None)
                 line.pos = len(line.items)  # past the end: «قبلی» returns to the last card
             else:
                 quiz, owner = picked
                 line.append(quiz.id)
-                text = card_text(quiz, owner, limit - used, 0, await max_attempts(rs))
-                card = text, play_card_kb(quiz.id, source="r", has_prev=line.pos > 0)
+                text, banner = await build_card(session, quiz, owner, limit - used, 0, await max_attempts(rs))
+                card = text, play_card_kb(quiz.id, source="r", has_prev=line.pos > 0), banner
     if redis is not None:
         await feed_history.save(redis, user.id, line)
     assert card is not None
-    text, markup = card
-    if edit:
-        await target.edit_text(text, reply_markup=markup)
-        return None
-    return await target.answer(text, reply_markup=markup)
+    text, markup, banner = card
+    return await put_card(target, text, markup, banner, edit=edit)
 
 
 @router.callback_query(PlayCb.filter(F.action == "next"))
@@ -243,7 +299,7 @@ async def cb_prev(
         return
     await cb.answer()
     if isinstance(cb.message, Message):
-        await cb.message.edit_text(card[0], reply_markup=card[1])
+        await put_card(cb.message, card[0], card[1], card[2], edit=True)
 
 
 @router.callback_query(PlayCb.filter(F.action == "skip"))
@@ -348,10 +404,7 @@ async def show_bookmarks(
             for q, o in rows
         ]
         text, markup = S.BOOKMARKS_TITLE.format(n=fa(len(rows))), with_home(bookmarks_kb(labels))
-    if edit:
-        await target.edit_text(text, reply_markup=markup)
-        return None
-    return await target.answer(text, reply_markup=markup)
+    return await put_text(target, text, markup, edit=edit)
 
 
 @router.callback_query(PlayCb.filter(F.action == "saved"))
@@ -432,10 +485,7 @@ async def show_history(
         if retry_ids:
             lines.append(S.HISTORY_HINT)
         text, markup = "\n".join(lines), with_home(history_kb(retry_ids))
-    if edit:
-        await target.edit_text(text, reply_markup=markup)
-        return None
-    return await target.answer(text, reply_markup=markup)
+    return await put_text(target, text, markup, edit=edit)
 
 
 @router.callback_query(PlayCb.filter(F.action == "history"))
@@ -612,7 +662,7 @@ async def cb_start(
         return
     if await limits.used("attempt", user.id) >= await daily_limit(user, rs):
         await cb.answer()
-        await cb.message.edit_text(await _quota_text(user, rs, limits))
+        await put_text(cb.message, await _quota_text(user, rs, limits), None, edit=True)
         return
     picked = await get_eligible_quiz(
         session, user, callback_data.quiz_id, max_attempts=await max_attempts(rs)
@@ -894,6 +944,13 @@ async def finish_attempt(
 
         await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, k=k))
         await message.answer(contact_card(owner), reply_markup=peer_kb(owner.id))
+        prize = await asset_repo.current(session, quiz.id, AssetKind.PRIZE)
+        if prize is not None:
+            try:
+                await message.answer(S.PRIZE_INTRO)
+                await send_asset(bot, message.chat.id, prize)
+            except Exception:
+                log.exception("failed to deliver the prize of quiz %s", quiz.id)
         await message.answer("👇", reply_markup=play_next_kb())
         try:
             await bot.send_message(

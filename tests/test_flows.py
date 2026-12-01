@@ -930,3 +930,65 @@ async def test_editor_full_crud(sim: Sim) -> None:
     await sim.press(OWNER, ed("setk", o=2))
     out = await sim.press(OWNER, ed("show"))
     assert "حد قبولی: ۲ از ۲" in texts(out)
+
+
+async def send_media(sim: Sim, uid: int, **media: Any) -> list[TelegramMethod[Any]]:
+    """A user message carrying a photo/document/… (Telegram objects passed as keyword arguments)."""
+    start = len(sim.rec.calls)
+    sim._uid += 1
+    msg = Message(
+        message_id=sim._uid,
+        date=datetime.now(UTC),
+        chat=Chat(id=uid, type="private"),
+        from_user=sim._tg_user(uid),
+        **media,
+    )
+    await sim.dp.feed_update(sim.bot, Update(update_id=sim._uid, message=msg))
+    return sim.rec.calls[start:]
+
+
+async def test_banner_and_prize_with_audit_trail(sim: Sim) -> None:
+    from aiogram.methods import SendDocument, SendPhoto
+    from aiogram.types import Document, PhotoSize
+    from sqlalchemy import select
+
+    from bot.db.models import QuizAsset
+    from bot.keyboards.callbacks import EdCb
+
+    quiz_id, code = await make_owner_quiz(sim)
+    ed = lambda a, **kw: EdCb(action=a, quiz=quiz_id, **kw).pack()  # noqa: E731
+    # Banner: must be a photo.
+    await sim.press(OWNER, ed("aset", o=0))
+    assert S.BANNER_NEED_PHOTO in texts(await sim.send(OWNER, "این عکس نیست"))
+    photo = [PhotoSize(file_id="BANNER1", file_unique_id="u1", width=640, height=360, file_size=1234)]
+    assert S.ASSET_SAVED in texts(await send_media(sim, OWNER, photo=photo))
+    # Prize: first a link, then replaced by a file.
+    await sim.press(OWNER, ed("aset", o=1))
+    await sim.send(OWNER, "https://example.com/gift")
+    await sim.press(OWNER, ed("aset", o=1))
+    doc = Document(file_id="PRIZEDOC", file_unique_id="u2", file_name="gift.pdf", mime_type="application/pdf")
+    assert S.ASSET_SAVED in texts(await send_media(sim, OWNER, document=doc, caption="مبارکه!"))
+
+    # The card is a photo with «🎁 جایزه دارد» and the prize is delivered on a pass.
+    await make_player(sim)
+    out = await sim.send(PLAYER, f"/start q_{code}")
+    card = next(c for c in out if isinstance(c, SendPhoto))
+    assert card.photo == "BANNER1" and "جایزه دارد" in (card.caption or "")
+    out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
+    assert S.PRIZE_INTRO in texts(out)
+    sent = next(c for c in out if isinstance(c, SendDocument))
+    assert sent.document == "PRIZEDOC" and int(sent.chat_id) == PLAYER
+
+    # Owner removes the prize: nothing is deleted, every version stays with its tag.
+    await sim.press(OWNER, ed("adel", o=1))
+    async with sim.sm() as s:
+        rows = (await s.execute(select(QuizAsset).order_by(QuizAsset.id))).scalars().all()
+        assert [(r.kind, r.media, r.deleted_by) for r in rows] == [
+            ("banner", "photo", None),
+            ("prize", "text", "replaced"),
+            ("prize", "document", "owner"),
+        ]
+    # No prize any more → no «جایزه دارد» on the card.
+    out = await sim.send(PLAYER, f"/start q_{code}")
+    card = next(c for c in out if isinstance(c, SendPhoto))
+    assert "جایزه دارد" not in (card.caption or "")

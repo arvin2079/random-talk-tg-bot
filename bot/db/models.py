@@ -114,6 +114,36 @@ class Question(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # removed while editing
 
 
+class AssetKind:
+    BANNER = "banner"  # optional photo shown on the quiz card
+    PRIZE = "prize"  # optional link / text / file sent to everyone who passes
+
+
+class QuizAsset(Base):
+    """Banners and prizes. Files stay on Telegram (only ids are stored). Never deleted: replacing or
+    removing one only sets deleted_at (+ who), so the admin keeps a full audit trail."""
+
+    __tablename__ = "quiz_assets"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    quiz_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), index=True)
+    owner_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    media: Mapped[str] = mapped_column(
+        String(16)
+    )  # photo | document | video | audio | voice | animation | text
+    file_id: Mapped[str | None] = mapped_column(String(512))
+    file_unique_id: Mapped[str | None] = mapped_column(String(128))
+    file_name: Mapped[str | None] = mapped_column(String(256))
+    mime: Mapped[str | None] = mapped_column(String(128))
+    size: Mapped[int | None] = mapped_column(BigInteger)
+    text: Mapped[str | None] = mapped_column(Text)  # the link/text prize, or a file's caption
+    archive_message_id: Mapped[int | None] = mapped_column(BigInteger)  # copy in the archive channel
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[str | None] = mapped_column(String(16))  # owner | replaced | admin
+
+
 class Attempt(Base):
     __tablename__ = "attempts"
     __table_args__ = (

@@ -18,7 +18,9 @@ def quiz_kb(quiz: Quiz, questions: list[Question]) -> InlineKeyboardMarkup:
     b.button(text=S.BTN_ED_ADD_Q, callback_data=EdCb(action="addq", quiz=quiz.id))
     b.button(text=S.BTN_ED_TITLE, callback_data=EdCb(action="title", quiz=quiz.id))
     b.button(text=S.BTN_ED_K, callback_data=EdCb(action="k", quiz=quiz.id))
-    tail = [3]
+    b.button(text=S.BTN_ED_BANNER, callback_data=EdCb(action="asset", quiz=quiz.id, o=0))
+    b.button(text=S.BTN_ED_PRIZE, callback_data=EdCb(action="asset", quiz=quiz.id, o=1))
+    tail = [3, 2]
     if quiz.status == QuizStatus.DRAFT:
         b.button(text=S.BTN_PUBLISH, callback_data=EdCb(action="publish", quiz=quiz.id))
         tail.append(1)
@@ -159,4 +161,16 @@ def title_kb() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_NO_TITLE, callback_data=CreateCb(action="notitle"))
     b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    return b.as_markup()
+
+
+def asset_kb(quiz: Quiz, which: int, exists: bool) -> InlineKeyboardMarkup:
+    """which: 0 = banner, 1 = prize."""
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_ASSET_SET, callback_data=EdCb(action="aset", quiz=quiz.id, o=which))
+    if exists:
+        b.button(text=S.BTN_ASSET_VIEW, callback_data=EdCb(action="aview", quiz=quiz.id, o=which))
+        b.button(text=S.BTN_ASSET_DEL, callback_data=EdCb(action="adel", quiz=quiz.id, o=which))
+    b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
+    b.adjust(1, 2, 1) if exists else b.adjust(1, 1)
     return b.as_markup()

@@ -39,6 +39,14 @@ class Config(BaseConfig):
 
     openrouter_api_key: SecretStr
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    # Private channel where the bot keeps a copy of every banner/prize (audit). Optional.
+    archive_chat_id: int | None = None
+
+    @field_validator("archive_chat_id", mode="before")
+    @classmethod
+    def _archive_empty_to_none(cls, v: Any) -> Any:
+        return None if v in ("", None) else v
+
     heartbeat_file: str = "/tmp/bot-heartbeat"
 
     def secrets(self) -> list[str]:

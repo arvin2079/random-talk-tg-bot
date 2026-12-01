@@ -24,6 +24,8 @@ class EditQuiz(StatesGroup):
     answer = State()
     otext = State()
     oadd = State()
+    banner = State()  # waiting for a photo
+    prize = State()  # waiting for a link/text or any file
 
 
 class Play(StatesGroup):

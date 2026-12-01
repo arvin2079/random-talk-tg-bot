@@ -12,6 +12,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineQuery,
     InlineQueryResultArticle,
+    InlineQueryResultCachedPhoto,
     InlineQueryResultsButton,
     InputTextMessageContent,
     LinkPreviewOptions,
@@ -20,9 +21,10 @@ from aiogram.types.inline_query_result_union import InlineQueryResultUnion
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import QuizStatus, User
+from bot.db.models import AssetKind, QuizStatus, User
+from bot.repo import assets as asset_repo
 from bot.repo import quizzes as quiz_repo
-from bot.views import fa, quiz_title
+from bot.views import fa, quiz_title, short
 
 router = Router(name="inline")
 
@@ -59,6 +61,27 @@ async def on_inline_query(query: InlineQuery, session: AsyncSession, bot: Bot) -
                 await session.flush()
             link = f"{base}?start=qi_{quiz.share_code}"
             n, k = fa(quiz.question_count), fa(quiz.min_correct)
+            banner = await asset_repo.current(session, quiz.id, AssetKind.BANNER)
+            if banner is not None and banner.file_id:
+                caption = S.INLINE_QUIZ_MSG.format(
+                    title=quiz_title(quiz), bio=short(user.bio or "—", 400), n=n, k=k, link=link
+                )
+                results.append(
+                    InlineQueryResultCachedPhoto(
+                        id=f"q{quiz.id}",
+                        photo_file_id=banner.file_id,
+                        title=S.INLINE_QUIZ_TITLE.format(
+                            title=quiz.title or S.UNTITLED.format(id=fa(quiz.id)), n=n
+                        ),
+                        description=S.INLINE_QUIZ_DESC.format(k=k),
+                        caption=caption[:1024],
+                        parse_mode="HTML",
+                        reply_markup=InlineKeyboardMarkup(
+                            inline_keyboard=[[InlineKeyboardButton(text=S.BTN_INLINE_SOLVE, url=link)]]
+                        ),
+                    )
+                )
+                continue
             results.append(
                 _article(
                     f"q{quiz.id}",

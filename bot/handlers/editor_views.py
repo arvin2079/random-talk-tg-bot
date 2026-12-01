@@ -6,9 +6,10 @@ from aiogram.types import InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import Question, Quiz, QuizStatus
-from bot.keyboards.editor import option_kb, question_kb, quiz_kb
+from bot.db.models import AssetKind, Question, Quiz, QuizStatus
+from bot.keyboards.editor import asset_kb, option_kb, question_kb, quiz_kb
 from bot.keyboards.quiz import choices_block
+from bot.repo import assets as asset_repo
 from bot.repo import quizzes as quiz_repo
 from bot.views import fa, quiz_title, short
 
@@ -57,6 +58,22 @@ async def option_view(session: AsyncSession, quiz: Quiz, q: Question, o: int) ->
     state = S.ED_OPTION_IS_CORRECT if choice == q.answer else S.ED_OPTION_NOT_CORRECT
     text = S.ED_OPTION.format(o=fa(o + 1), i=fa(index + 1), text=escape(choice), state=state)
     return text, option_kb(quiz, q, o)
+
+
+KINDS = (AssetKind.BANNER, AssetKind.PRIZE)  # EdCb.o: 0 = banner, 1 = prize
+
+
+async def asset_view(session: AsyncSession, quiz: Quiz, which: int, note: str = "") -> View:
+    asset = await asset_repo.current(session, quiz.id, KINDS[which])
+    if asset is None:
+        state = S.ASSET_NONE
+    else:
+        state = S.ASSET_STATE.get(asset.media, asset.media)
+        detail = asset.file_name or (asset.text if asset.media == "text" else None)
+        if detail:
+            state += f" — <i>{escape(detail[:80])}</i>"
+    text = (S.ED_BANNER if which == 0 else S.ED_PRIZE).format(state=state)
+    return (f"{note}\n\n" if note else "") + text, asset_kb(quiz, which, asset is not None)
 
 
 async def show(target: Message, view: View, *, edit: bool) -> Message | None:
