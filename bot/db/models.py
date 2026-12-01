@@ -22,7 +22,7 @@ BigId = BigInteger().with_variant(Integer(), "sqlite")
 
 NAME_MAX_LEN = 32
 MIN_CHOICES, MAX_CHOICES = 2, 6
-CHOICE_MAX_LEN = 60
+CHOICE_MAX_LEN = 150
 
 
 class Base(DeclarativeBase):

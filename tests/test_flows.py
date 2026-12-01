@@ -654,7 +654,8 @@ async def test_create_multiple_choice_question(sim: Sim) -> None:
     assert S.CREATE_CHOICES_DUP in texts(await sim.send(PLAYER, "کباب\nکباب"))
     out = await sim.send(PLAYER, "کباب\n\nقرمه‌سبزی\nپیتزا")
     labels = [t for t, cb, _ in buttons(out) if cb and cb.startswith("qc:correct")]
-    assert labels == ["کباب", "قرمه‌سبزی", "پیتزا"]
+    assert labels == ["۱. کباب", "۲. قرمه‌سبزی", "۳. پیتزا"]
+    assert "<b>۲.</b> قرمه‌سبزی" in texts(out)  # full options listed in the message
     out = await sim.press(PLAYER, CreateCb(action="correct", value=1).pack())
     assert "ثبت شد" in texts(out)
     await sim.press(PLAYER, CreateCb(action="finish").pack())
@@ -685,7 +686,7 @@ async def test_answer_mixed_quiz_with_choice_buttons(sim: Sim) -> None:
     await make_player(sim)
     await sim.send(PLAYER, f"/start q_{code}")
     out = await sim.press(PLAYER, start_cb(qid))
-    picks = {t: cb for t, cb, _ in buttons(out) if cb and cb.startswith("pl:pick")}
+    picks = {t.split(". ", 1)[1]: cb for t, cb, _ in buttons(out) if cb and cb.startswith("pl:pick")}
     assert set(picks) == {"قرمز", "آبی", "سبز"}
     assert S.PICK_A_CHOICE in texts(await sim.send(PLAYER, "آبی"))  # typing doesn't answer a choice question
     out = await sim.press(PLAYER, picks["آبی"])
@@ -792,3 +793,29 @@ async def test_connected_owner_quiz_can_be_retaken_but_not_in_feed(sim: Sim) -> 
     # Two passes with the same person: listed once.
     assert texts(await sim.send(PLAYER, S.BTN_UNLOCKS)).count("@the_owner") == 1
     _ = code
+
+
+async def test_long_options_are_listed_in_full_and_shortened_on_buttons(sim: Sim) -> None:
+    long_opt = "یک گزینهٔ خیلی خیلی طولانی که روی دکمه جا نمی‌شود و باید کامل در متن پیام بیاید"
+    async with sim.sm() as s, s.begin():
+        s.add(
+            User(
+                id=OWNER,
+                username="the_owner",
+                sex="female",
+                bio="عاشق کتاب و کوه",
+                onboarded_at=datetime.now(UTC),
+            )
+        )
+        await s.flush()
+        quiz = await quiz_repo.create_quiz(
+            s, OWNER, [("کدام؟", long_opt, [long_opt, "کوتاه"]), ("شهر؟", "تهران")], 1
+        )
+        qid, code = quiz.id, quiz.share_code
+    await make_player(sim)
+    await sim.send(PLAYER, f"/start q_{code}")
+    out = await sim.press(PLAYER, start_cb(qid))
+    assert long_opt in texts(out)  # the whole option is readable in the message
+    labels = [t for t, cb, _ in buttons(out) if cb and cb.startswith("pl:pick")]
+    assert any(t.endswith("…") and len(t) <= 32 for t in labels)  # its button is shortened
+    assert any(t.endswith("کوتاه") for t in labels)

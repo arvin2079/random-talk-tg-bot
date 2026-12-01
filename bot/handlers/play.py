@@ -20,6 +20,7 @@ from bot.keyboards.callbacks import PlayCb, ProfileCb
 from bot.keyboards.main import peer_kb, with_home
 from bot.keyboards.quiz import (
     bookmarks_kb,
+    choices_block,
     history_kb,
     play_cancel_kb,
     play_card_kb,
@@ -527,6 +528,8 @@ async def ask_question(target: Message, data: dict[str, Any], i: int) -> None:
     options = choices[i]
     if options:
         order = random.sample(range(len(options)), len(options))
+        shown = [options[idx] for idx in order]  # full texts here: buttons may be cut off
+        text += "\n\n" + choices_block(shown) + "\n\n" + S.CHOICES_HINT
         await target.answer(text, reply_markup=play_choices_kb(i, options, order))
     else:
         await target.answer(text, reply_markup=play_cancel_kb())

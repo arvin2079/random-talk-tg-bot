@@ -11,6 +11,7 @@ from bot.db.models import CHOICE_MAX_LEN, MAX_CHOICES, MIN_CHOICES, User
 from bot.keyboards.callbacks import CreateCb
 from bot.keyboards.main import main_menu
 from bot.keyboards.quiz import (
+    choices_block,
     correct_choice_kb,
     create_answer_kb,
     create_cancel_kb,
@@ -138,7 +139,9 @@ async def on_choices(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(pending_choices=options)
     await state.set_state(CreateQuiz.correct)
-    await message.answer(S.CREATE_ASK_CORRECT, reply_markup=correct_choice_kb(options))
+    await message.answer(
+        S.CREATE_ASK_CORRECT + "\n\n" + choices_block(options), reply_markup=correct_choice_kb(options)
+    )
 
 
 @router.callback_query(CreateQuiz.correct, CreateCb.filter(F.action == "correct"))
@@ -196,7 +199,8 @@ async def resume_create(message: Message, state: FSMContext, rs: RuntimeSettings
         await message.answer(_choices_prompt(len(items) + 1), reply_markup=create_cancel_kb())
     elif current == CreateQuiz.correct.state:
         await message.answer(
-            S.CREATE_ASK_CORRECT, reply_markup=correct_choice_kb(data.get("pending_choices") or [])
+            S.CREATE_ASK_CORRECT + "\n\n" + choices_block(data.get("pending_choices") or []),
+            reply_markup=correct_choice_kb(data.get("pending_choices") or []),
         )
     elif current == CreateQuiz.min_correct.state:
         await _ask_k(message, state, len(items))

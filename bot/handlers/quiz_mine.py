@@ -11,6 +11,7 @@ from bot.handlers.quiz_create import preview_item
 from bot.keyboards.callbacks import HubCb, MyQuizCb
 from bot.keyboards.main import cancel_kb, with_home
 from bot.keyboards.quiz import (
+    choices_block,
     choose_question_kb,
     confirm_delete_kb,
     k_kb,
@@ -136,7 +137,9 @@ async def cb_quiz_action(
         if question.choices:  # multiple choice: tap the new correct option
             await cb.answer()
             await msg.edit_text(
-                S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text)),
+                S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text))
+                + "\n\n"
+                + choices_block(question.choices, correct=question.answer),
                 reply_markup=set_correct_kb(quiz.id, question),
             )
             return

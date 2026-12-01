@@ -186,10 +186,30 @@ def create_answer_kb() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
+BUTTON_LABEL_MAX = 28  # Telegram cuts long button labels; the full option text is in the message
+
+
+def choice_button(n: int, text: str) -> str:
+    """«۱. option» for a button: short options in full, long ones shortened (they're listed in the message)."""
+    label = text if len(text) <= BUTTON_LABEL_MAX else text[: BUTTON_LABEL_MAX - 1].rstrip() + "…"
+    return f"{to_persian_digits(n)}. {label}"
+
+
+def choices_block(options: list[str], *, correct: str | None = None) -> str:
+    """The options as a numbered list for the message body (escaped); ✅ marks `correct` if given."""
+    from html import escape
+
+    lines = []
+    for n, c in enumerate(options, start=1):
+        line = S.CHOICE_LINE.format(n=to_persian_digits(n), c=escape(c))
+        lines.append(("✅ " if correct is not None and c == correct else "") + line)
+    return "\n".join(lines)
+
+
 def correct_choice_kb(choices: list[str]) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     for i, choice in enumerate(choices):
-        b.button(text=choice, callback_data=CreateCb(action="correct", value=i))
+        b.button(text=choice_button(i + 1, choice), callback_data=CreateCb(action="correct", value=i))
     b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
     b.adjust(*([1] * len(choices)), 1)
     return b.as_markup()
@@ -198,8 +218,11 @@ def correct_choice_kb(choices: list[str]) -> InlineKeyboardMarkup:
 def play_choices_kb(question_index: int, choices: list[str], order: list[int]) -> InlineKeyboardMarkup:
     """Options in `order` (shuffled); the callback carries the option's original index."""
     b = InlineKeyboardBuilder()
-    for idx in order:
-        b.button(text=choices[idx], callback_data=PlayCb(action="pick", quiz_id=question_index, src=str(idx)))
+    for n, idx in enumerate(order, start=1):
+        b.button(
+            text=choice_button(n, choices[idx]),
+            callback_data=PlayCb(action="pick", quiz_id=question_index, src=str(idx)),
+        )
     b.button(text=S.BTN_CANCEL, callback_data=PlayCb(action="cancel"))
     b.adjust(*([1] * len(order)), 1)
     return b.as_markup()
@@ -211,7 +234,7 @@ def set_correct_kb(quiz_id: int, question: Question) -> InlineKeyboardMarkup:
     for i, choice in enumerate(question.choices or []):
         mark = "✅ " if choice == question.answer else ""
         b.button(
-            text=f"{mark}{choice}",
+            text=mark + choice_button(i + 1, choice),
             callback_data=MyQuizCb(action="setc", quiz_id=quiz_id, extra=question.id * 10 + i),
         )
     b.button(text=S.BTN_CANCEL, callback_data=MyQuizCb(action="view", quiz_id=quiz_id))
