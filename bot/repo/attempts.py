@@ -1,4 +1,6 @@
-from sqlalchemy import and_, desc, exists, or_, select
+from typing import Any
+
+from sqlalchemy import and_, desc, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import Attempt, User
@@ -17,9 +19,8 @@ async def unlocked_by(session: AsyncSession, user_id: int, limit: int = 20) -> l
             User.deleted_at.is_(None),
         )
         .order_by(desc(Attempt.created_at))
-        .limit(limit)
     )
-    return [(r[0], r[1]) for r in (await session.execute(stmt)).all()]
+    return _one_per_person(await session.execute(stmt.limit(limit * 5)), limit)
 
 
 async def unlocked_me(session: AsyncSession, user_id: int, limit: int = 20) -> list[tuple[User, Attempt]]:
@@ -35,9 +36,19 @@ async def unlocked_me(session: AsyncSession, user_id: int, limit: int = 20) -> l
             User.deleted_at.is_(None),
         )
         .order_by(desc(Attempt.created_at))
-        .limit(limit)
     )
-    return [(r[0], r[1]) for r in (await session.execute(stmt)).all()]
+    return _one_per_person(await session.execute(stmt.limit(limit * 5)), limit)
+
+
+def _one_per_person(result: Any, limit: int) -> list[tuple[User, Attempt]]:
+    """Newest connection per person: passing someone's quiz again doesn't list them twice."""
+    out: list[tuple[User, Attempt]] = []
+    seen: set[int] = set()
+    for u, a in result.all():
+        if u.id not in seen:
+            seen.add(u.id)
+            out.append((u, a))
+    return out[:limit]
 
 
 async def are_connected(session: AsyncSession, a: int, b: int) -> bool:
@@ -80,10 +91,29 @@ async def hide_connection(session: AsyncSession, attempt_id: int, viewer_id: int
     if attempt is None:
         return False
     now = datetime.now(UTC)
+    # Every passed attempt between the two (one listed row may stand for several) is hidden together.
     if attempt.user_id == viewer_id:
-        attempt.user_hidden_at = attempt.user_hidden_at or now
+        await session.execute(
+            update(Attempt)
+            .where(
+                Attempt.user_id == viewer_id,
+                Attempt.owner_id == attempt.owner_id,
+                Attempt.passed.is_(True),
+                Attempt.user_hidden_at.is_(None),
+            )
+            .values(user_hidden_at=now)
+        )
     elif attempt.owner_id == viewer_id:
-        attempt.owner_hidden_at = attempt.owner_hidden_at or now
+        await session.execute(
+            update(Attempt)
+            .where(
+                Attempt.owner_id == viewer_id,
+                Attempt.user_id == attempt.user_id,
+                Attempt.passed.is_(True),
+                Attempt.owner_hidden_at.is_(None),
+            )
+            .values(owner_hidden_at=now)
+        )
     else:
         return False
     return True

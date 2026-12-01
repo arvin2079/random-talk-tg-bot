@@ -306,8 +306,10 @@ async def test_pass_shows_counts_contact_and_notifies_owner(sim: Sim) -> None:
     assert "@the_owner" in out and "عاشق کتاب و کوه" in out
     owner_msgs = texts(sent_to(calls, OWNER))
     assert "@user300" in owner_msgs and "برنامه‌نویس" in owner_msgs
-    # After passing, the link says you already unlocked this person.
-    assert "قبلاً قفل" in texts(await sim.send(PLAYER, f"/start q_{code}"))
+    # After passing, the link still opens the quiz, saying they're already connected.
+    out = await sim.send(PLAYER, f"/start q_{code}")
+    assert "قبلاً با سازندهٔ این کوییز آشنا شده‌ای" in texts(out)
+    assert start_cb(quiz_id) in [cb for _, cb, _ in buttons(out)]
 
 
 async def test_share_message_has_tappable_link(sim: Sim) -> None:
@@ -412,14 +414,14 @@ async def test_removed_connection_can_reconnect_via_link(sim: Sim) -> None:
     quiz_id, code = await make_owner_quiz(sim)
     await make_player(sim)
     await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])  # passed → connected (attempt 1 of 2)
-    assert "قبلاً قفل" in texts(await sim.send(PLAYER, f"/start q_{code}"))
+    assert "قبلاً با سازندهٔ" in texts(await sim.send(PLAYER, f"/start q_{code}"))
     remove = [
         cb for _, cb, _ in buttons(await sim.send(PLAYER, S.BTN_UNLOCKS)) if cb and cb.startswith("ul:")
     ]
     await sim.press(PLAYER, remove[0])
     # After removing the connection the link opens the quiz again (1 attempt left) …
     out = texts(await sim.send(PLAYER, f"/start q_{code}"))
-    assert "کوییز مرموز" in out and "۱ از ۲" in out
+    assert "کوییز مرموز" in out and "۱ از ۲" in out and "قبلاً با سازندهٔ" not in out
     # … and passing again reconnects.
     out = texts(await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"]))
     assert "قبول شدی" in out and "@the_owner" in out
@@ -771,3 +773,22 @@ def test_source_and_payload_parsing() -> None:
     assert source_for("ref_12") == "invite" and source_for("src_TG_movies") == "src:tg_movies"
     assert source_for("src_" + "x" * 40) == "other" and source_for("hello") == "other"
     assert find_payload("https://t.me/gapquiz_bot?start=qi_AbC12") == "q_AbC12"
+
+
+async def test_connected_owner_quiz_can_be_retaken_but_not_in_feed(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    async with sim.sm() as s, s.begin():
+        other = await quiz_repo.create_quiz(s, OWNER, [("فصل محبوبم؟", "پاییز"), ("رنگ؟", "سبز")], 1)
+        other_id, other_code = other.id, other.share_code
+    await make_player(sim)
+    await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])  # connected
+    # Not in the random feed any more (neither quiz of this owner)…
+    assert S.PLAY_NONE.split("\n")[0] in texts(await sim.send(PLAYER, S.BTN_PLAY))
+    # …but the other quiz opens from its link with the note, and can be taken.
+    out = texts(await sim.send(PLAYER, f"/start q_{other_code}"))
+    assert "قبلاً با سازندهٔ" in out
+    out = texts(await answer_quiz(sim, PLAYER, other_id, ["پاییز", "سبز"]))
+    assert "قبول شدی" in out
+    # Two passes with the same person: listed once.
+    assert texts(await sim.send(PLAYER, S.BTN_UNLOCKS)).count("@the_owner") == 1
+    _ = code

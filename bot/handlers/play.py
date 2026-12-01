@@ -38,6 +38,7 @@ from bot.services.limits import Limits
 from bot.services.matching import (
     attempts_used,
     bookmarked_quizzes,
+    connected_with,
     get_eligible_quiz,
     history,
     pick_random_quiz,
@@ -103,6 +104,8 @@ async def show_card(
     bm = await session.get(Bookmark, (user.id, quiz.id))
     saved = bm is not None and bm.removed_at is None
     text = card_text(quiz, owner, left, await attempts_used(session, user.id, quiz.id), max_att)
+    if await session.scalar(select(connected_with(user.id, owner.id))):
+        text = S.ALREADY_CONNECTED_NOTE + "\n\n" + text  # allowed, but say so before they start
     markup = play_card_kb(quiz.id, saved=saved, source=source)
     if edit:
         await target.edit_text(text, reply_markup=markup)
@@ -511,19 +514,6 @@ async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_
     )
     if revoked:
         return S.SHARED_REASONS["revoked"]
-    passed_owner = await session.scalar(
-        select(
-            exists().where(
-                Attempt.user_id == user.id,
-                Attempt.owner_id == owner.id,
-                Attempt.passed.is_(True),
-                Attempt.revoked_at.is_(None),
-                Attempt.user_hidden_at.is_(None),  # removed connections don't count
-            )
-        )
-    )
-    if passed_owner:
-        return S.SHARED_REASONS["passed"]
     if await attempts_used(session, user.id, quiz.id) >= max_att:
         return S.SHARED_REASONS["no_attempts"].format(max=fa(max_att))
     return S.SHARED_REASONS["unavailable"]

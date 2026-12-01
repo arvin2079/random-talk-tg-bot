@@ -92,8 +92,9 @@ async def test_attempts_skips_blocks(session: AsyncSession) -> None:
     assert await get_eligible_quiz(session, me, qb.id, max_attempts=2) is not None
     assert await get_eligible_quiz(session, me, qb.id, max_attempts=1) is None
 
-    # Start re-check by id (forged callback): passed owner's other quiz, blocked owner → refused.
-    assert await get_eligible_quiz(session, me, qa2.id, max_attempts=2) is None
+    # Opened directly, a connected owner's other quiz is allowed (the card says they're connected);
+    # the random feed still never offers it (checked above). Blocked owner → refused.
+    assert await get_eligible_quiz(session, me, qa2.id, max_attempts=2) is not None
     assert await get_eligible_quiz(session, me, qd.id, max_attempts=2) is None
     assert await get_eligible_quiz(session, me, 999, max_attempts=2) is None
 

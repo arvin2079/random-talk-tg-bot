@@ -29,6 +29,17 @@ def _attempts_on_quiz(uid: int) -> Any:
     )
 
 
+def connected_with(uid: int, owner_id: Any) -> Any:
+    """EXISTS: `uid` passed a quiz of `owner_id` and still has that connection in their list."""
+    return exists().where(
+        Attempt.user_id == uid,
+        Attempt.owner_id == owner_id,
+        Attempt.passed.is_(True),
+        Attempt.revoked_at.is_(None),
+        Attempt.user_hidden_at.is_(None),
+    )
+
+
 def eligibility_conditions(
     user: User,
     *,
@@ -49,15 +60,6 @@ def eligibility_conditions(
         User.is_banned.is_(False),
         User.deleted_at.is_(None),
         User.onboarded_at.is_not(None),
-        # Already connected with this owner (through any of their quizzes) — unless the user removed
-        # that connection from their list, in which case they may answer and reconnect.
-        ~exists().where(
-            Attempt.user_id == uid,
-            Attempt.owner_id == Quiz.owner_id,
-            Attempt.passed.is_(True),
-            Attempt.revoked_at.is_(None),
-            Attempt.user_hidden_at.is_(None),
-        ),
         # An admin revoked this user's result on this quiz → no more chances on it.
         ~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id, Attempt.revoked_at.is_not(None)),
         # Blocked in either direction.
@@ -69,6 +71,10 @@ def eligibility_conditions(
         ),
     ]
     if random_feed:
+        # People the user is already connected with are not offered again (through any of their
+        # quizzes), unless the user removed that connection. Opened directly (link, history, saved),
+        # their quizzes can still be taken: the card says they're already connected.
+        conds.append(~connected_with(uid, Quiz.owner_id))
         conds.append(~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id))
         conds.append(
             ~exists().where(
