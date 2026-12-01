@@ -9,16 +9,21 @@ class Onboarding(StatesGroup):
 
 
 class CreateQuiz(StatesGroup):
+    title = State()
     question = State()
     answer = State()
     choices = State()  # multiple choice: waiting for the options
     correct = State()  # multiple choice: waiting for the correct option to be tapped
-    min_correct = State()
-    preview = State()
 
 
 class EditQuiz(StatesGroup):
+    """Text inputs of the quiz editor; data: quiz_id, question_id, option, prompt_id."""
+
+    title = State()
+    qtext = State()
     answer = State()
+    otext = State()
+    oadd = State()
 
 
 class Play(StatesGroup):

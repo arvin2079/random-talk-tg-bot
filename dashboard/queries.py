@@ -118,7 +118,7 @@ async def list_users(session: AsyncSession, p: ListParams) -> Page:
 # ------------------------------------------------------------------------------------- quizzes
 QUIZ_SORTS = ("id", "created", "attempts", "passes", "rate", "questions", "k")
 QUIZ_FILTERS: dict[str, Any] = {
-    "status": tuple(vars(QuizStatus)[k] for k in ("ACTIVE", "PAUSED", "HIDDEN", "DELETED")),
+    "status": tuple(vars(QuizStatus)[k] for k in ("DRAFT", "ACTIVE", "PAUSED", "HIDDEN", "DELETED")),
     "owner_sex": ("male", "female"),
     "owner": None,  # numeric user id
 }
@@ -131,6 +131,7 @@ async def list_quizzes(session: AsyncSession, p: ListParams) -> Page:
         q = p.q.lstrip("#")
         conds = [
             like(Quiz.share_code, q.removeprefix("q_")),
+            like(Quiz.title, q),
             like(User.username, q.lstrip("@")),
             like(User.first_name, q),
             like(User.display_name, q),

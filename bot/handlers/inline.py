@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import strings_fa as S
 from bot.db.models import QuizStatus, User
 from bot.repo import quizzes as quiz_repo
-from bot.views import fa
+from bot.views import fa, quiz_title
 
 router = Router(name="inline")
 
@@ -62,9 +62,11 @@ async def on_inline_query(query: InlineQuery, session: AsyncSession, bot: Bot) -
             results.append(
                 _article(
                     f"q{quiz.id}",
-                    S.INLINE_QUIZ_TITLE.format(id=fa(quiz.id), n=n),
+                    S.INLINE_QUIZ_TITLE.format(title=quiz.title or S.UNTITLED.format(id=fa(quiz.id)), n=n),
                     S.INLINE_QUIZ_DESC.format(k=k),
-                    S.INLINE_QUIZ_MSG.format(bio=escape(user.bio or "—"), n=n, k=k, link=link),
+                    S.INLINE_QUIZ_MSG.format(
+                        title=quiz_title(quiz), bio=escape(user.bio or "—"), n=n, k=k, link=link
+                    ),
                     S.BTN_INLINE_SOLVE,
                     link,
                 )

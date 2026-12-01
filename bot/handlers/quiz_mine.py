@@ -1,25 +1,36 @@
+"""«📋 کوییزهای من» and the quiz editor.
+
+One message is edited in place while moving between the quiz, a question and an option. Text inputs
+(name, question text, answer, option text) turn that message into a prompt with «❌ انصراف»; after a
+valid answer the prompt loses its buttons and the updated screen is sent below with «✅ ذخیره شد».
+Ownership of the quiz and of the question is re-checked for every action (callback data is untrusted).
+"""
+
 from html import escape
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import Question, Quiz, QuizStatus, User
-from bot.handlers.quiz_create import preview_item
-from bot.keyboards.callbacks import HubCb, MyQuizCb
-from bot.keyboards.main import cancel_kb, with_home
-from bot.keyboards.quiz import (
-    choices_block,
-    choose_question_kb,
-    confirm_delete_kb,
-    k_kb,
-    my_quizzes_kb,
-    quiz_detail_kb,
-    set_correct_kb,
-    share_kb,
+from bot.db.models import (
+    CHOICE_MAX_LEN,
+    MAX_CHOICES,
+    MIN_CHOICES,
+    TITLE_MAX_LEN,
+    Question,
+    Quiz,
+    QuizStatus,
+    User,
 )
+from bot.handlers import editor_views as ev
+from bot.handlers.quiz_create import ask_question_text, check_option, start_options
+from bot.keyboards.callbacks import EdCb, HubCb, MyQuizCb
+from bot.keyboards.editor import back_kb, confirm_kb, setk_kb
+from bot.keyboards.main import with_home
+from bot.keyboards.quiz import share_kb
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
 from bot.services import panel
@@ -30,6 +41,22 @@ from bot.views import fa, text_error
 router = Router(name="quiz_mine")
 
 
+# ---------------------------------------------------------------- list
+def _list_kb(quizzes: list[Quiz]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for q in quizzes:
+        b.button(
+            text=S.MINE_ITEM.format(
+                title=q.title or S.UNTITLED.format(id=fa(q.id)),
+                n=fa(q.question_count),
+                status=S.STATUS.get(q.status, q.status),
+            ),
+            callback_data=EdCb(action="show", quiz=q.id),
+        )
+    b.adjust(1)
+    return b.as_markup()
+
+
 async def show_list(
     message: Message, user: User, session: AsyncSession, *, edit: bool = False
 ) -> Message | None:
@@ -37,165 +64,416 @@ async def show_list(
     if not quizzes:
         text, markup = S.MINE_EMPTY, with_home(None, extra=[(S.BTN_GO_CREATE, HubCb(action="create"))])
     else:
-        text, markup = S.MINE_TITLE, with_home(my_quizzes_kb(quizzes))
+        text, markup = S.MINE_TITLE, with_home(_list_kb(quizzes))
     if edit:
         await message.edit_text(text, reply_markup=markup)
         return None
     return await message.answer(text, reply_markup=markup)
 
 
-async def _detail_text(session: AsyncSession, quiz: Quiz) -> str:
-    questions = await quiz_repo.get_questions(session, quiz.id)
-    rows = "\n".join(preview_item(q.position, q.text, q.answer, q.choices) for q in questions)
-    return S.QUIZ_DETAIL.format(
-        id=fa(quiz.id),
-        status=S.STATUS.get(quiz.status, quiz.status),
-        items=rows,
-        k=fa(quiz.min_correct),
-        n=fa(quiz.question_count),
-        attempts=fa(quiz.attempts_count),
-        passes=fa(quiz.passes_count),
-    )
-
-
-@router.callback_query(MyQuizCb.filter(F.action == "list"))
-async def cb_list(cb: CallbackQuery, user: User, session: AsyncSession) -> None:
+@router.callback_query(MyQuizCb.filter(F.action.in_({"list", "view"})))
+async def cb_list(
+    cb: CallbackQuery, callback_data: MyQuizCb, user: User, session: AsyncSession, state: FSMContext
+) -> None:
+    """«🔙 کوییزهای من» (and buttons of the old quiz screen, which now open the editor)."""
+    await _end_text_edit(state)
     await cb.answer()
-    if isinstance(cb.message, Message):
+    if not isinstance(cb.message, Message):
+        return
+    quiz = (
+        await quiz_repo.get_owned(session, callback_data.quiz_id, user.id)
+        if callback_data.action == "view"
+        else None
+    )
+    if quiz is not None:
+        await ev.show(cb.message, await ev.quiz_view(session, quiz), edit=True)
+    else:
         await show_list(cb.message, user, session, edit=True)
 
 
 @router.callback_query(MyQuizCb.filter())
-async def cb_quiz_action(
-    cb: CallbackQuery, callback_data: MyQuizCb, user: User, session: AsyncSession, state: FSMContext
+async def stale_old_buttons(cb: CallbackQuery) -> None:
+    await cb.answer(S.NOT_FOUND)
+
+
+async def _end_text_edit(state: FSMContext) -> None:
+    if (await state.get_state() or "").startswith("EditQuiz:"):
+        await state.clear()
+
+
+# ---------------------------------------------------------------- editor actions
+@router.callback_query(EdCb.filter())
+async def cb_editor(
+    cb: CallbackQuery,
+    callback_data: EdCb,
+    user: User,
+    session: AsyncSession,
+    state: FSMContext,
+    rs: RuntimeSettings,
 ) -> None:
-    if not isinstance(cb.message, Message):
+    msg = cb.message
+    if not isinstance(msg, Message):
         await cb.answer()
         return
-    # Ownership is verified server-side for every action: callback data can be forged.
-    quiz = await quiz_repo.get_owned(session, callback_data.quiz_id, user.id)
+    quiz = await quiz_repo.get_owned(session, callback_data.quiz, user.id)
     if quiz is None:
         await cb.answer(S.NOT_FOUND, show_alert=True)
         return
-    action = callback_data.action
-    msg = cb.message
-    if (await state.get_state() or "").startswith("EditQuiz:"):
-        await state.clear()  # any other action (incl. «❌ انصراف» = view) ends a pending answer edit
+    await _end_text_edit(state)  # any editor button ends a pending text edit (= «❌ انصراف»)
+    a = callback_data.action
 
-    if action == "pause" and quiz.status == QuizStatus.ACTIVE:
+    # ---- quiz level
+    if a == "show":
+        await cb.answer()
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
+        return
+    if a == "title":
+        await _prompt(
+            cb,
+            state,
+            EditQuiz.title,
+            quiz,
+            None,
+            S.ASK_TITLE_EDIT.format(max=fa(TITLE_MAX_LEN)),
+            EdCb(action="show", quiz=quiz.id),
+        )
+        return
+    if a == "k":
+        if quiz.question_count == 0:
+            await cb.answer(S.ED_NEED_QUESTION, show_alert=True)
+            return
+        await cb.answer()
+        await msg.edit_text(S.CREATE_ASK_K.format(n=fa(quiz.question_count)), reply_markup=setk_kb(quiz))
+        return
+    if a == "setk":
+        if 1 <= callback_data.o <= quiz.question_count:
+            quiz.min_correct = callback_data.o
+            await session.flush()
+        await cb.answer(S.ED_SAVED)
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
+        return
+    if a == "addq":
+        max_q = await rs.get_int("max_questions")
+        if quiz.question_count >= max_q:
+            await cb.answer(S.ED_MAX_QUESTIONS.format(max=fa(max_q)), show_alert=True)
+            return
+        await cb.answer()
+        await state.clear()
+        await state.update_data(quiz_id=quiz.id, from_editor=True)
+        await msg.edit_reply_markup(reply_markup=None)
+        await ask_question_text(msg, state, rs, n=quiz.question_count + 1)
+        return
+    if a == "publish":
+        if quiz.status != QuizStatus.DRAFT:
+            await cb.answer()
+            return
+        if quiz.question_count == 0:
+            await cb.answer(S.ED_NEED_QUESTION, show_alert=True)
+            return
+        quiz.status = QuizStatus.ACTIVE
+        await session.flush()
+        await cb.answer()
+        await ev.show(msg, await ev.quiz_view(session, quiz, S.CREATE_DONE), edit=True)
+        await _send_share(msg, quiz)
+        return
+    if a == "pause" and quiz.status == QuizStatus.ACTIVE:
         quiz.status = QuizStatus.PAUSED
-    elif action == "resume":
+    elif a == "resume":
         if quiz.status == QuizStatus.HIDDEN:
             await cb.answer(S.HIDDEN_CANT_RESUME, show_alert=True)
             return
         if quiz.status == QuizStatus.PAUSED:
+            if quiz.question_count == 0:
+                await cb.answer(S.ED_NEED_QUESTION, show_alert=True)
+                return
             quiz.status = QuizStatus.ACTIVE
-    elif action == "del":
+    elif a == "share":
         await cb.answer()
-        await msg.edit_text(S.CONFIRM_DELETE_QUIZ, reply_markup=confirm_delete_kb(quiz.id))
+        await _send_share(msg, quiz)
         return
-    elif action == "delok":
+    elif a == "del":
+        await cb.answer()
+        await msg.edit_text(
+            S.CONFIRM_DELETE_QUIZ,
+            reply_markup=confirm_kb(
+                S.BTN_DELETE_YES, EdCb(action="delok", quiz=quiz.id), EdCb(action="show", quiz=quiz.id)
+            ),
+        )
+        return
+    elif a == "delok":
         await quiz_repo.soft_delete(session, quiz)
         await cb.answer(S.QUIZ_DELETED)
         await show_list(msg, user, session, edit=True)
         return
-    elif action == "k":
-        await cb.answer()
-        await msg.edit_text(
-            S.CREATE_ASK_K.format(n=fa(quiz.question_count)),
-            reply_markup=k_kb(quiz.question_count, "mine", quiz.id),
-        )
-        return
-    elif action == "setk":
-        if 1 <= callback_data.extra <= quiz.question_count:
-            quiz.min_correct = callback_data.extra
-    elif action == "edit":
-        questions = await quiz_repo.get_questions(session, quiz.id)
-        await cb.answer()
-        await msg.edit_text(S.CHOOSE_QUESTION, reply_markup=choose_question_kb(quiz.id, questions))
-        return
-    elif action == "share":
-        if not quiz.share_code:  # quizzes created before share links existed
-            quiz.share_code = quiz_repo.new_share_code()
-            await session.flush()
-        me = await cb.bot.me()  # type: ignore[union-attr]
-        link = f"https://t.me/{me.username}?start=q_{quiz.share_code}"
-        await cb.answer()
-        # Plain link (not <code>): in Telegram, tapping <code> text copies it instead of opening it.
-        await msg.answer(S.SHARE_TEXT.format(id=fa(quiz.id)))
-        await msg.answer(
-            S.SHARE_POST.format(link=link),
-            reply_markup=share_kb(link, S.SHARE_INVITE),
-            disable_web_page_preview=True,
-        )
-        return
-    elif action == "ans":
-        question = await session.get(Question, callback_data.extra)
-        if question is None or question.quiz_id != quiz.id:
-            await cb.answer(S.NOT_FOUND, show_alert=True)
-            return
-        if question.choices:  # multiple choice: tap the new correct option
-            await cb.answer()
-            await msg.edit_text(
-                S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text))
-                + "\n\n"
-                + choices_block(question.choices, correct=question.answer),
-                reply_markup=set_correct_kb(quiz.id, question),
-            )
-            return
-        await state.set_state(EditQuiz.answer)
-        await state.update_data(quiz_id=quiz.id, question_id=question.id, prompt_id=msg.message_id)
-        await cb.answer()
-        await msg.edit_text(
-            S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text)),
-            reply_markup=cancel_kb(MyQuizCb(action="view", quiz_id=quiz.id)),
-        )
-        return
-
-    elif action == "setc":
-        question = await session.get(Question, callback_data.extra // 10)
-        idx = callback_data.extra % 10
-        if question is None or question.quiz_id != quiz.id or not question.choices:
-            await cb.answer(S.NOT_FOUND, show_alert=True)
-            return
-        if idx >= len(question.choices):
-            await cb.answer(S.NOT_FOUND, show_alert=True)
-            return
-        question.answer = question.choices[idx]
-        await cb.answer(S.ANSWER_UPDATED)
+    if a in {"pause", "resume"}:
         await session.flush()
-        await msg.edit_text(await _detail_text(session, quiz), reply_markup=quiz_detail_kb(quiz))
+        await cb.answer(S.ED_SAVED)
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
         return
 
+    # ---- question level
+    q = await quiz_repo.get_question(session, quiz, callback_data.q)
+    if q is None:
+        await cb.answer(S.NOT_FOUND, show_alert=True)
+        return
+    back_q = EdCb(action="qshow", quiz=quiz.id, q=q.id)
+    if a == "qshow":
+        await cb.answer()
+        await ev.show(msg, await ev.question_view(session, quiz, q), edit=True)
+    elif a == "qtext":
+        await _prompt(
+            cb,
+            state,
+            EditQuiz.qtext,
+            quiz,
+            q,
+            S.ASK_QTEXT_EDIT.format(i=fa(q.position), q=escape(q.text)),
+            back_q,
+        )
+    elif a == "qans" and not q.choices:
+        await _prompt(
+            cb,
+            state,
+            EditQuiz.answer,
+            quiz,
+            q,
+            S.ASK_ANSWER_EDIT.format(i=fa(q.position), q=escape(q.text)),
+            back_q,
+        )
+    elif a == "tomc" and not q.choices:
+        await cb.answer()
+        await start_options(
+            msg,
+            state,
+            mode="convert",
+            quiz_id=quiz.id,
+            question_id=q.id,
+            prefill=[q.answer[:CHOICE_MAX_LEN]],
+            edit=True,
+        )
+    elif a == "totext" and q.choices:
+        q.choices = None  # the correct option's text stays as the free-text answer
+        await session.flush()
+        await cb.answer()
+        await ev.show(msg, await ev.question_view(session, quiz, q, S.ED_TO_TEXT_DONE), edit=True)
+    elif a in {"up", "down"}:
+        await quiz_repo.move_question(session, quiz, q, -1 if a == "up" else 1)
+        await cb.answer()
+        await ev.show(msg, await ev.question_view(session, quiz, q), edit=True)
+    elif a == "qdel":
+        if quiz.status == QuizStatus.ACTIVE and quiz.question_count <= 1:
+            await cb.answer(S.ED_LAST_QUESTION, show_alert=True)
+            return
+        await cb.answer()
+        await msg.edit_text(
+            S.CONFIRM_DELETE_QUESTION.format(i=fa(q.position), q=escape(q.text)),
+            reply_markup=confirm_kb(S.BTN_DELETE_Q_YES, EdCb(action="qdelok", quiz=quiz.id, q=q.id), back_q),
+        )
+    elif a == "qdelok":
+        if quiz.status == QuizStatus.ACTIVE and quiz.question_count <= 1:
+            await cb.answer(S.ED_LAST_QUESTION, show_alert=True)
+            return
+        await quiz_repo.delete_question(session, quiz, q)
+        await cb.answer(S.ED_SAVED)
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
+    elif a == "oadd" and q.choices:
+        if len(q.choices) >= MAX_CHOICES:
+            await cb.answer(S.ED_MAX_OPTIONS.format(max=fa(MAX_CHOICES)), show_alert=True)
+            return
+        await _prompt(
+            cb,
+            state,
+            EditQuiz.oadd,
+            quiz,
+            q,
+            S.ASK_OPTION_ADD.format(i=fa(q.position), len=fa(CHOICE_MAX_LEN)),
+            back_q,
+        )
+    elif a in {"oshow", "otext", "ocorrect", "odel"} and q.choices and 0 <= callback_data.o < len(q.choices):
+        await _option_action(cb, state, session, quiz, q, a, callback_data.o)
+    else:
+        await cb.answer()
+
+
+async def _option_action(
+    cb: CallbackQuery, state: FSMContext, session: AsyncSession, quiz: Quiz, q: Question, a: str, o: int
+) -> None:
+    msg = cb.message
+    assert isinstance(msg, Message) and q.choices
+    choices = list(q.choices)
+    if a == "oshow":
+        await cb.answer()
+        await ev.show(msg, await ev.option_view(session, quiz, q, o), edit=True)
+    elif a == "otext":
+        back = EdCb(action="oshow", quiz=quiz.id, q=q.id, o=o)
+        await _prompt(
+            cb,
+            state,
+            EditQuiz.otext,
+            quiz,
+            q,
+            S.ASK_OPTION_EDIT.format(o=fa(o + 1), text=escape(choices[o])),
+            back,
+            option=o,
+        )
+    elif a == "ocorrect":
+        q.answer = choices[o]
+        await session.flush()
+        await cb.answer(S.ED_SAVED)
+        await ev.show(msg, await ev.question_view(session, quiz, q), edit=True)
+    elif a == "odel":
+        if choices[o] == q.answer:
+            await cb.answer(S.ED_CANT_DEL_CORRECT, show_alert=True)
+            return
+        if len(choices) <= MIN_CHOICES:
+            await cb.answer(S.ED_MIN_OPTIONS.format(min=fa(MIN_CHOICES)), show_alert=True)
+            return
+        del choices[o]
+        q.choices = choices
+        await session.flush()
+        await cb.answer(S.ED_SAVED)
+        await ev.show(msg, await ev.question_view(session, quiz, q), edit=True)
+
+
+async def _send_share(msg: Message, quiz: Quiz) -> None:
+    if not quiz.share_code:  # quizzes created before share links existed
+        quiz.share_code = quiz_repo.new_share_code()
+    me = await msg.bot.me()  # type: ignore[union-attr]
+    link = f"https://t.me/{me.username}?start=q_{quiz.share_code}"
+    # Plain link (not <code>): in Telegram, tapping <code> text copies it instead of opening it.
+    await msg.answer(S.SHARE_TEXT.format(id=fa(quiz.id)))
+    await msg.answer(
+        S.SHARE_POST.format(link=link),
+        reply_markup=share_kb(link, S.SHARE_INVITE),
+        disable_web_page_preview=True,
+    )
+
+
+# ---------------------------------------------------------------- text inputs
+async def _prompt(
+    cb: CallbackQuery,
+    state: FSMContext,
+    new_state: object,
+    quiz: Quiz,
+    q: Question | None,
+    text: str,
+    back: EdCb,
+    *,
+    option: int = 0,
+) -> None:
     await cb.answer()
+    msg = cb.message
+    assert isinstance(msg, Message)
+    await state.set_state(new_state)  # type: ignore[arg-type]
+    await state.update_data(
+        quiz_id=quiz.id, question_id=q.id if q else 0, option=option, prompt_id=msg.message_id
+    )
+    await msg.edit_text(text, reply_markup=back_kb(back))
+
+
+async def _input(
+    message: Message, state: FSMContext, user: User, session: AsyncSession
+) -> tuple[Quiz, Question | None, int] | None:
+    data = await state.get_data()
+    quiz = await quiz_repo.get_owned(session, int(data.get("quiz_id") or 0), user.id)
+    if quiz is None:
+        await state.clear()
+        await message.answer(S.NOT_FOUND)
+        return None
+    q = (
+        await quiz_repo.get_question(session, quiz, int(data.get("question_id") or 0))
+        if data.get("question_id")
+        else None
+    )
+    return quiz, q, int(data.get("option") or 0)
+
+
+async def _saved(message: Message, state: FSMContext, view: ev.View) -> None:
+    prompt_id = (await state.get_data()).get("prompt_id")
+    await state.clear()
+    if isinstance(prompt_id, int) and message.bot is not None:
+        await panel.strip_buttons(message.bot, message.chat.id, prompt_id)
+    await ev.show(message, view, edit=False)
+
+
+@router.message(EditQuiz.title)
+async def on_title(message: Message, state: FSMContext, user: User, session: AsyncSession) -> None:
+    got = await _input(message, state, user, session)
+    if got is None:
+        return
+    title, err = validate_text(
+        (message.text or "").replace("\n", " "), max_len=TITLE_MAX_LEN, forbid_links=True
+    )
+    if err:
+        await message.answer(text_error(err, max_len=TITLE_MAX_LEN))
+        return
+    got[0].title = title
     await session.flush()
-    await msg.edit_text(await _detail_text(session, quiz), reply_markup=quiz_detail_kb(quiz))
+    await _saved(message, state, await ev.quiz_view(session, got[0], S.ED_SAVED))
+
+
+@router.message(EditQuiz.qtext)
+async def on_qtext(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
+    got = await _input(message, state, user, session)
+    if got is None or got[1] is None:
+        await state.clear()
+        return
+    hi = await rs.get_int("question_max_len")
+    text, err = validate_text(message.text, min_len=3, max_len=hi, forbid_links=True)
+    if err:
+        await message.answer(text_error(err, min_len=3, max_len=hi))
+        return
+    got[1].text = text
+    await session.flush()
+    await _saved(message, state, await ev.question_view(session, got[0], got[1], S.ED_SAVED))
 
 
 @router.message(EditQuiz.answer)
-async def on_new_answer(
+async def on_answer(
     message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
 ) -> None:
-    hi = await rs.get_int("answer_max_len")
-    if not message.text:
-        await message.answer(S.SEND_TEXT_ONLY)
+    got = await _input(message, state, user, session)
+    if got is None or got[1] is None:
+        await state.clear()
         return
+    hi = await rs.get_int("answer_max_len")
     answer, err = validate_text(message.text, min_len=1, max_len=hi, forbid_links=False)
     if err:
         await message.answer(text_error(err, min_len=1, max_len=hi))
         return
-    data = await state.get_data()
-    await state.clear()
-    quiz = await quiz_repo.get_owned(session, int(data.get("quiz_id", 0)), user.id)
-    question = await session.get(Question, int(data.get("question_id", 0)))
-    if quiz is None or question is None or question.quiz_id != quiz.id:
-        await message.answer(S.NOT_FOUND)
-        return
-    question.answer = answer
+    got[1].answer = answer
     await session.flush()
-    prompt_id = data.get("prompt_id")
-    if isinstance(prompt_id, int) and message.bot is not None:
-        await panel.strip_buttons(message.bot, message.chat.id, prompt_id)
-    await message.answer(
-        f"{S.ANSWER_UPDATED}\n\n" + await _detail_text(session, quiz), reply_markup=quiz_detail_kb(quiz)
-    )
+    await _saved(message, state, await ev.question_view(session, got[0], got[1], S.ANSWER_UPDATED))
+
+
+@router.message(EditQuiz.otext)
+@router.message(EditQuiz.oadd)
+async def on_option_text(message: Message, state: FSMContext, user: User, session: AsyncSession) -> None:
+    got = await _input(message, state, user, session)
+    if got is None or got[1] is None or not got[1].choices:
+        await state.clear()
+        return
+    quiz, maybe_q, o = got
+    q: Question = maybe_q  # type: ignore[assignment]
+    choices = list(q.choices or [])
+    adding = await state.get_state() == EditQuiz.oadd.state
+    others = choices if adding else [c for i, c in enumerate(choices) if i != o]
+    text, err = check_option(message.text or "", others)
+    if err:
+        await message.answer(err)
+        return
+    if adding:
+        if len(choices) >= MAX_CHOICES:
+            await state.clear()
+            await message.answer(S.ED_MAX_OPTIONS.format(max=fa(MAX_CHOICES)))
+            return
+        choices.append(text)
+    elif 0 <= o < len(choices):
+        if choices[o] == q.answer:
+            q.answer = text  # renaming the correct option keeps it correct
+        choices[o] = text
+    q.choices = choices
+    await session.flush()
+    await _saved(message, state, await ev.question_view(session, quiz, q, S.ED_SAVED))

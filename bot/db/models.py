@@ -23,6 +23,7 @@ BigId = BigInteger().with_variant(Integer(), "sqlite")
 NAME_MAX_LEN = 32
 MIN_CHOICES, MAX_CHOICES = 2, 6
 CHOICE_MAX_LEN = 150
+TITLE_MAX_LEN = 80
 
 
 class Base(DeclarativeBase):
@@ -43,6 +44,7 @@ class SeePref:
 
 
 class QuizStatus:
+    DRAFT = "draft"  # being built; only the owner sees it
     ACTIVE = "active"
     PAUSED = "paused"  # paused by owner
     HIDDEN = "hidden"  # hidden by moderation (reports / ban)
@@ -87,8 +89,9 @@ class Quiz(Base):
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
     owner_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
+    title: Mapped[str | None] = mapped_column(String(TITLE_MAX_LEN))  # optional name given by the owner
     min_correct: Mapped[int] = mapped_column(Integer)
-    question_count: Mapped[int] = mapped_column(Integer)
+    question_count: Mapped[int] = mapped_column(Integer)  # live (not deleted) questions
     status: Mapped[str] = mapped_column(String(16), default=QuizStatus.ACTIVE, index=True)
     # Random, unguessable code used in share links: t.me/<bot>?start=q_<share_code>
     share_code: Mapped[str | None] = mapped_column(String(16), unique=True)
@@ -108,6 +111,7 @@ class Question(Base):
     answer: Mapped[str] = mapped_column(Text)  # free-text reference answer, or the correct choice's text
     # Multiple choice: the options (2..MAX_CHOICES), checked by exact match without the AI judge.
     choices: Mapped[list[str] | None] = mapped_column(JSON)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # removed while editing
 
 
 class Attempt(Base):

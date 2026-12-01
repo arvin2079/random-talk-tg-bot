@@ -2,7 +2,7 @@
 {% from "_ui.html" import user_chip, quiz_status, attempt_result, ban_button, revoke_button %}
 {% block title %}کوییز #{{ quiz.id }}{% endblock %}
 {% block content %}
-<header class="page-head"><h1>🧩 کوییز #{{ quiz.id }} {{ quiz_status(quiz.status) }}</h1>
+<header class="page-head"><h1>🧩 کوییز #{{ quiz.id }}{% if quiz.title %} · {{ quiz.title }}{% endif %} {{ quiz_status(quiz.status) }}</h1>
   <a class="btn ghost" href="/attempts?quiz={{ quiz.id }}">همهٔ تلاش‌ها در جدول ←</a></header>
 
 <div class="grid2">

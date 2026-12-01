@@ -72,7 +72,7 @@ async def _leave_warning(state: FSMContext) -> str | None:
         return S.LEAVE_PLAY
     if current.startswith("CreateQuiz:"):
         data = await state.get_data()
-        if data.get("items") or data.get("pending_q"):
+        if data.get("pending_q") or data.get("pending_choices"):  # saved questions are already in the draft
             return S.LEAVE_CREATE
     return None
 
@@ -108,8 +108,6 @@ async def on_menu(
     action = ACTIONS[message.text or ""]
     if not await _guard(message, state, action):
         return
-    if message.text in S.LEGACY_MENU:
-        await message.answer(S.MENU_UPDATED, reply_markup=main_menu(user))
     await go(action, message, state, user, session, rs, limits, redis, bot)
 
 

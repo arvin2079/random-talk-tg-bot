@@ -1,0 +1,162 @@
+"""Keyboards of the quiz editor and of the option-adding step (shared by creation and editing)."""
+
+from aiogram.types import InlineKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from bot import strings_fa as S
+from bot.db.models import MAX_CHOICES, MIN_CHOICES, Question, Quiz, QuizStatus
+from bot.keyboards.callbacks import CreateCb, EdCb, MyQuizCb
+from bot.keyboards.quiz import choice_button
+from bot.services.normalize import to_persian_digits as fa
+
+
+def quiz_kb(quiz: Quiz, questions: list[Question]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for n, q in enumerate(questions, start=1):
+        b.button(text=S.BTN_ED_Q.format(i=fa(n)), callback_data=EdCb(action="qshow", quiz=quiz.id, q=q.id))
+    rows = [5] * (len(questions) // 5) + ([len(questions) % 5] if len(questions) % 5 else [])
+    b.button(text=S.BTN_ED_ADD_Q, callback_data=EdCb(action="addq", quiz=quiz.id))
+    b.button(text=S.BTN_ED_TITLE, callback_data=EdCb(action="title", quiz=quiz.id))
+    b.button(text=S.BTN_ED_K, callback_data=EdCb(action="k", quiz=quiz.id))
+    tail = [3]
+    if quiz.status == QuizStatus.DRAFT:
+        b.button(text=S.BTN_PUBLISH, callback_data=EdCb(action="publish", quiz=quiz.id))
+        tail.append(1)
+    elif quiz.status == QuizStatus.ACTIVE:
+        b.button(text=S.BTN_SHARE, callback_data=EdCb(action="share", quiz=quiz.id))
+        b.button(text=S.BTN_PAUSE, callback_data=EdCb(action="pause", quiz=quiz.id))
+        tail.append(2)
+    elif quiz.status == QuizStatus.PAUSED:
+        b.button(text=S.BTN_RESUME, callback_data=EdCb(action="resume", quiz=quiz.id))
+        tail.append(1)
+    b.button(text=S.BTN_DELETE, callback_data=EdCb(action="del", quiz=quiz.id))
+    b.button(text=S.BTN_BACK_MINE, callback_data=MyQuizCb(action="list"))
+    b.adjust(*rows, *tail, 2)
+    return b.as_markup()
+
+
+def question_kb(quiz: Quiz, q: Question, index: int, total: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    b.button(text=S.BTN_ED_QTEXT, callback_data=EdCb(action="qtext", quiz=quiz.id, q=q.id))
+    if q.choices:
+        rows.append(1)
+        for o, _ in enumerate(q.choices):
+            b.button(
+                text=S.BTN_ED_OPTION.format(o=fa(o + 1)),
+                callback_data=EdCb(action="oshow", quiz=quiz.id, q=q.id, o=o),
+            )
+        n = len(q.choices)
+        rows += [3] * (n // 3) + ([n % 3] if n % 3 else [])
+        extra = 0
+        if n < MAX_CHOICES:
+            b.button(text=S.BTN_ED_ADD_OPTION, callback_data=EdCb(action="oadd", quiz=quiz.id, q=q.id))
+            extra += 1
+        b.button(text=S.BTN_ED_TO_TEXT, callback_data=EdCb(action="totext", quiz=quiz.id, q=q.id))
+        rows.append(extra + 1)
+    else:
+        b.button(text=S.BTN_ED_ANSWER, callback_data=EdCb(action="qans", quiz=quiz.id, q=q.id))
+        b.button(text=S.BTN_ED_TO_MC, callback_data=EdCb(action="tomc", quiz=quiz.id, q=q.id))
+        rows += [1, 2]
+    move = 0
+    if index > 0:
+        b.button(text=S.BTN_ED_UP, callback_data=EdCb(action="up", quiz=quiz.id, q=q.id))
+        move += 1
+    if index < total - 1:
+        b.button(text=S.BTN_ED_DOWN, callback_data=EdCb(action="down", quiz=quiz.id, q=q.id))
+        move += 1
+    if move:
+        rows.append(move)
+    b.button(text=S.BTN_ED_DEL_Q, callback_data=EdCb(action="qdel", quiz=quiz.id, q=q.id))
+    b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
+    rows.append(2)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+def option_kb(quiz: Quiz, q: Question, o: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_ED_OTEXT, callback_data=EdCb(action="otext", quiz=quiz.id, q=q.id, o=o))
+    is_correct = bool(q.choices) and q.choices[o] == q.answer  # type: ignore[index]
+    if not is_correct:
+        b.button(text=S.BTN_ED_OCORRECT, callback_data=EdCb(action="ocorrect", quiz=quiz.id, q=q.id, o=o))
+    b.button(text=S.BTN_ED_ODEL, callback_data=EdCb(action="odel", quiz=quiz.id, q=q.id, o=o))
+    b.button(text=S.BTN_BACK_QUESTION, callback_data=EdCb(action="qshow", quiz=quiz.id, q=q.id))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def setk_kb(quiz: Quiz) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    n = max(quiz.question_count, 1)
+    for k in range(1, n + 1):
+        mark = "✅ " if k == quiz.min_correct else ""
+        b.button(text=mark + fa(k), callback_data=EdCb(action="setk", quiz=quiz.id, o=k))
+    b.adjust(5)
+    tail = InlineKeyboardBuilder()
+    tail.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
+    b.attach(tail)
+    return b.as_markup()
+
+
+def confirm_kb(yes_text: str, yes: EdCb, no: EdCb) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=yes_text, callback_data=yes)
+    b.button(text=S.BTN_CANCEL, callback_data=no)
+    return b.as_markup()
+
+
+def back_kb(cb: EdCb, text: str = S.BTN_CANCEL) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=text, callback_data=cb)
+    return b.as_markup()
+
+
+def options_progress_kb(count: int) -> InlineKeyboardMarkup:
+    """While adding options one by one."""
+    b = InlineKeyboardBuilder()
+    rows = []
+    if count >= MIN_CHOICES:
+        b.button(text=S.BTN_OPTIONS_DONE, callback_data=CreateCb(action="optdone"))
+        rows.append(1)
+    if count:
+        b.button(text=S.BTN_OPTION_UNDO, callback_data=CreateCb(action="optundo"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    rows.append(2 if count else 1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+def correct_kb(options: list[str]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for i, choice in enumerate(options):
+        b.button(text=choice_button(i + 1, choice), callback_data=CreateCb(action="correct", value=i))
+    b.button(text=S.BTN_OPTION_UNDO, callback_data=CreateCb(action="optundo"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    b.adjust(*([1] * len(options)), 2)
+    return b.as_markup()
+
+
+def create_answer_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_MAKE_MC, callback_data=CreateCb(action="mc"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    return b.as_markup()
+
+
+def create_question_kb(has_questions: bool) -> InlineKeyboardMarkup:
+    """Waiting for the next question's text."""
+    b = InlineKeyboardBuilder()
+    if has_questions:
+        b.button(text=S.BTN_FINISH, callback_data=CreateCb(action="finish"))
+        b.button(text=S.BTN_REVIEW_QUESTIONS, callback_data=CreateCb(action="review"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def title_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_NO_TITLE, callback_data=CreateCb(action="notitle"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    return b.as_markup()

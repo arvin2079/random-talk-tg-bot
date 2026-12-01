@@ -11,8 +11,21 @@ class OnboardCb(CallbackData, prefix="ob"):
 
 
 class CreateCb(CallbackData, prefix="qc"):
-    action: str  # finish | cancel | k | publish | mc (make multiple choice) | correct
+    # notitle | mc (make multiple choice) | optdone | optundo | correct | finish | review | cancel
+    action: str
     value: int = 0
+
+
+class EdCb(CallbackData, prefix="ed"):
+    """Quiz editor (drafts and published quizzes). Ownership is re-checked for every action."""
+
+    # quiz: show | title | k | setk | addq | publish | pause | resume | share | del | delok
+    # question: qshow | qtext | qans | tomc | totext | up | down | qdel | qdelok | oadd
+    # option: oshow | otext | ocorrect | odel
+    action: str
+    quiz: int
+    q: int = 0  # question id
+    o: int = 0  # option index, or the pass mark for setk
 
 
 class MyQuizCb(CallbackData, prefix="mq"):
@@ -22,7 +35,7 @@ class MyQuizCb(CallbackData, prefix="mq"):
 
 
 class PlayCb(CallbackData, prefix="pl"):
-    action: str  # next | prev | pick | start | skip | cancel | retry | save | unsave | saved | open | view | history
+    action: str  # next | prev | pick | qnav | review | submit | start | skip | cancel | retry | save | unsave | saved | open | view | history
     quiz_id: int = 0
     src: str = ""  # where a card was shown: r=random feed, s=saved list, v=history/share link
 

@@ -75,8 +75,79 @@ async def get_owned(session: AsyncSession, quiz_id: int, owner_id: int) -> Quiz 
 
 
 async def get_questions(session: AsyncSession, quiz_id: int) -> list[Question]:
-    stmt = select(Question).where(Question.quiz_id == quiz_id).order_by(Question.position)
+    """The quiz's live questions in order (questions removed in the editor are kept but skipped)."""
+    stmt = (
+        select(Question)
+        .where(Question.quiz_id == quiz_id, Question.deleted_at.is_(None))
+        .order_by(Question.position, Question.id)
+    )
     return list((await session.execute(stmt)).scalars().all())
+
+
+# ---------------------------------------------------------------- editing (drafts and published quizzes)
+async def create_draft(session: AsyncSession, owner_id: int, title: str | None) -> Quiz:
+    quiz = Quiz(
+        owner_id=owner_id,
+        title=title,
+        min_correct=1,
+        question_count=0,
+        status=QuizStatus.DRAFT,
+        share_code=new_share_code(),
+    )
+    session.add(quiz)
+    await session.flush()
+    return quiz
+
+
+async def get_question(session: AsyncSession, quiz: Quiz, question_id: int) -> Question | None:
+    """A live question of this quiz (ownership of the quiz is checked by the caller)."""
+    q = await session.get(Question, question_id)
+    if q is None or q.quiz_id != quiz.id or q.deleted_at is not None:
+        return None
+    return q
+
+
+async def _renumber(session: AsyncSession, quiz: Quiz) -> list[Question]:
+    questions = await get_questions(session, quiz.id)
+    for pos, q in enumerate(questions, start=1):
+        q.position = pos
+    quiz.question_count = len(questions)
+    quiz.min_correct = max(1, min(quiz.min_correct, len(questions) or 1))
+    await session.flush()
+    return questions
+
+
+async def add_question(
+    session: AsyncSession, quiz: Quiz, text: str, answer: str, choices: list[str] | None = None
+) -> Question:
+    if choices is not None and answer not in choices:
+        raise ValueError("correct choice must be one of the choices")
+    questions = await get_questions(session, quiz.id)
+    q = Question(quiz_id=quiz.id, position=len(questions) + 1, text=text, answer=answer, choices=choices)
+    session.add(q)
+    await session.flush()
+    await _renumber(session, quiz)
+    return q
+
+
+async def delete_question(session: AsyncSession, quiz: Quiz, question: Question) -> None:
+    """Soft: hidden from the quiz, kept in the DB (old attempts still refer to it)."""
+    question.deleted_at = datetime.now(UTC)
+    await session.flush()
+    await _renumber(session, quiz)
+
+
+async def move_question(session: AsyncSession, quiz: Quiz, question: Question, delta: int) -> bool:
+    questions = await get_questions(session, quiz.id)
+    i = next((n for n, q in enumerate(questions) if q.id == question.id), -1)
+    j = i + delta
+    if i < 0 or not 0 <= j < len(questions):
+        return False
+    questions[i], questions[j] = questions[j], questions[i]
+    for pos, q in enumerate(questions, start=1):
+        q.position = pos
+    await session.flush()
+    return True
 
 
 async def soft_delete(session: AsyncSession, quiz: Quiz) -> None:

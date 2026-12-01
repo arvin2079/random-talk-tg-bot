@@ -18,7 +18,7 @@ from sqlalchemy.pool import NullPool
 
 from bot import strings_fa as S
 from bot.db.models import Base, SeePref, User
-from bot.keyboards.callbacks import MyQuizCb, OnboardCb, PlayCb
+from bot.keyboards.callbacks import OnboardCb, PlayCb
 from bot.main import build_dispatcher
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
@@ -213,10 +213,11 @@ def start_cb(quiz_id: int) -> str:
 
 async def answer_quiz(sim: Sim, uid: int, quiz_id: int, answers: list[str]) -> list[TelegramMethod[Any]]:
     calls = await sim.press(uid, start_cb(quiz_id))
-    assert "سؤال ۱ از ۲" in texts(calls)
+    assert "سؤال ۱ از" in texts(calls)
     for a in answers:
         calls = await sim.send(uid, a)
-    return calls
+    assert "مرور جواب‌ها" in texts(calls)  # everything answered → review before sending
+    return await sim.press(uid, PlayCb(action="submit").pack())
 
 
 # ------------------------------------------------------------------------------------------ tests
@@ -314,7 +315,9 @@ async def test_pass_shows_counts_contact_and_notifies_owner(sim: Sim) -> None:
 
 async def test_share_message_has_tappable_link(sim: Sim) -> None:
     quiz_id, code = await make_owner_quiz(sim)
-    calls = await sim.press(OWNER, MyQuizCb(action="share", quiz_id=quiz_id).pack())
+    from bot.keyboards.callbacks import EdCb
+
+    calls = await sim.press(OWNER, EdCb(action="share", quiz=quiz_id).pack())
     out = texts(calls)
     link = f"https://t.me/{BOT_USERNAME}?start=q_{code}"
     assert link in out
@@ -397,17 +400,29 @@ async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> N
 
 
 async def test_create_quiz_shows_guide_then_creates(sim: Sim) -> None:
-    from bot.keyboards.callbacks import CreateCb
+    from sqlalchemy import select
+
+    from bot.db.models import Quiz
+    from bot.keyboards.callbacks import CreateCb, EdCb
 
     await make_player(sim)
     out = texts(await sim.send(PLAYER, S.BTN_CREATE))
-    assert "هوش مصنوعی" in out and "مثال" in out and "سؤال اول را بفرست" in out
-    assert out.index("مثال") < out.index("سؤال اول را بفرست")  # guide comes first
+    assert "هوش مصنوعی" in out and "مثال" in out and "اسم" in out
+    assert out.index("مثال") < out.index("اسم")  # guide comes first, then the quiz name
+    assert "سؤال ۱" in texts(await sim.send(PLAYER, "چقدر منو می‌شناسی؟"))
     await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
-    await sim.send(PLAYER, "قرمه‌سبزی")
-    await sim.press(PLAYER, CreateCb(action="finish").pack())
-    await sim.press(PLAYER, CreateCb(action="k", value=1).pack())
-    assert S.CREATE_DONE.split("\n")[0] in texts(await sim.press(PLAYER, CreateCb(action="publish").pack()))
+    out = await sim.send(PLAYER, "قرمه‌سبزی")
+    assert "سؤال ۱ ذخیره شد" in texts(out)
+    assert CreateCb(action="review").pack() in [cb for _, cb, _ in buttons(out)]  # can go back and edit
+    async with sim.sm() as s:
+        quiz = (await s.execute(select(Quiz))).scalar_one()
+        assert quiz.status == "draft" and quiz.title == "چقدر منو می‌شناسی؟" and quiz.question_count == 1
+    out = await sim.press(PLAYER, CreateCb(action="finish").pack())  # 1 question: pass mark is 1 → editor
+    assert "پیش‌نویس" in texts(out) and EdCb(action="publish", quiz=quiz.id).pack() in [
+        cb for _, cb, _ in buttons(out)
+    ]
+    out = await sim.press(PLAYER, EdCb(action="publish", quiz=quiz.id).pack())
+    assert "منتشر شد" in texts(out) and f"start=q_{quiz.share_code}" in texts(out)
 
 
 async def test_removed_connection_can_reconnect_via_link(sim: Sim) -> None:
@@ -585,7 +600,7 @@ async def test_main_menu_is_small_and_hub_navigates_in_place(sim: Sim) -> None:
     assert any(isinstance(c, EditMessageReplyMarkup) for c in out)
     # Old menu buttons still work and refresh the keyboard.
     out = await sim.send(PLAYER, S.BTN_UNLOCKS)
-    assert S.MENU_UPDATED in texts(out) and S.UNLOCKS_EMPTY in texts(out)
+    assert S.UNLOCKS_EMPTY in texts(out) and "منو ساده‌تر" not in texts(out)
     assert "👤 من" in texts(await sim.send(PLAYER, S.BTN_HELP))  # help explains the new menu
 
 
@@ -610,12 +625,13 @@ async def test_menu_tap_mid_quiz_asks_before_leaving(sim: Sim) -> None:
 
 
 async def test_menu_tap_mid_creation_confirms_only_with_unsaved_work(sim: Sim) -> None:
-    from bot.keyboards.callbacks import FlowCb
+    from bot.keyboards.callbacks import CreateCb, FlowCb
 
     await make_player(sim)
     await sim.send(PLAYER, S.BTN_CREATE)
     assert S.LEAVE_CREATE not in texts(await sim.send(PLAYER, S.BTN_ME))  # nothing typed yet: just leave
     await sim.send(PLAYER, S.BTN_CREATE)
+    await sim.press(PLAYER, CreateCb(action="notitle").pack())
     await sim.send(PLAYER, "پایتخت ایران کجاست؟")
     out = await sim.send(PLAYER, S.BTN_PLAY)
     assert S.LEAVE_CREATE in texts(out)
@@ -646,22 +662,24 @@ async def test_create_multiple_choice_question(sim: Sim) -> None:
 
     await make_player(sim)
     await sim.send(PLAYER, S.BTN_CREATE)
+    await sim.press(PLAYER, CreateCb(action="notitle").pack())
     out = await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
     assert CreateCb(action="mc").pack() in [cb for _, cb, _ in buttons(out)]
     out = await sim.press(PLAYER, CreateCb(action="mc").pack())
-    assert "هر گزینه در یک خط" in texts(out)
-    assert "بین" in texts(await sim.send(PLAYER, "فقط یکی"))  # too few options
-    assert S.CREATE_CHOICES_DUP in texts(await sim.send(PLAYER, "کباب\nکباب"))
-    out = await sim.send(PLAYER, "کباب\n\nقرمه‌سبزی\nپیتزا")
+    assert "گزینهٔ ۱" in texts(out) and "یکی‌یکی" in texts(out)
+    out = await sim.send(PLAYER, "کباب")  # options one by one, with a running count
+    assert "۱ از حداکثر ۶" in texts(out)
+    assert CreateCb(action="optdone").pack() not in [cb for _, cb, _ in buttons(out)]  # needs ≥2
+    assert S.CREATE_CHOICES_DUP in texts(await sim.send(PLAYER, "کباب"))
+    out = await sim.send(PLAYER, "قرمه‌سبزی")
+    assert "۲ از حداکثر ۶" in texts(out) and "۴ گزینهٔ دیگر" in texts(out)
+    await sim.send(PLAYER, "پیتزا")
+    out = await sim.press(PLAYER, CreateCb(action="optdone").pack())
     labels = [t for t, cb, _ in buttons(out) if cb and cb.startswith("qc:correct")]
-    assert labels == ["۱. کباب", "۲. قرمه‌سبزی", "۳. پیتزا"]
-    assert "<b>۲.</b> قرمه‌سبزی" in texts(out)  # full options listed in the message
+    assert labels == ["۱. کباب", "۲. قرمه‌سبزی", "۳. پیتزا"]  # the creator's order
     out = await sim.press(PLAYER, CreateCb(action="correct", value=1).pack())
-    assert "ثبت شد" in texts(out)
+    assert "سؤال ۱ ذخیره شد" in texts(out)
     await sim.press(PLAYER, CreateCb(action="finish").pack())
-    out = await sim.press(PLAYER, CreateCb(action="k", value=1).pack())
-    assert "✅ <b>قرمه‌سبزی</b>" in texts(out) and "▫️ کباب" in texts(out)  # preview marks the right one
-    await sim.press(PLAYER, CreateCb(action="publish").pack())
     async with sim.sm() as s:
         q = (await s.execute(select(Question))).scalar_one()
         assert q.choices == ["کباب", "قرمه‌سبزی", "پیتزا"] and q.answer == "قرمه‌سبزی"
@@ -693,6 +711,15 @@ async def test_answer_mixed_quiz_with_choice_buttons(sim: Sim) -> None:
     assert "انتخاب تو: آبی" in texts(out) and "سؤال ۲ از ۲" in texts(out)
     assert S.NOT_FOUND in str(await sim.press(PLAYER, picks["قرمز"]))  # old buttons can't change the answer
     out = await sim.send(PLAYER, "تهران")
+    assert "مرور جواب‌ها" in texts(out) and "☑️ آبی" in texts(out) and "☑️ تهران" in texts(out)
+    # Back from the review to question 1: the current choice is shown and «بعدی» is available.
+    out = await sim.press(PLAYER, PlayCb(action="qnav", quiz_id=0).pack())
+    assert "انتخاب فعلی تو:</b> آبی" in texts(out)
+    assert PlayCb(action="qnav", quiz_id=1).pack() in [cb for _, cb, _ in buttons(out)]
+    # Can't jump past the first unanswered question (here: all answered, so only 0..1 are valid).
+    assert S.NOT_FOUND in str(await sim.press(PLAYER, PlayCb(action="qnav", quiz_id=5).pack()))
+    out = await sim.press(PLAYER, PlayCb(action="review").pack())
+    out = await sim.press(PLAYER, PlayCb(action="submit").pack())
     assert "قبول شدی" in texts(out)
 
 
@@ -819,3 +846,87 @@ async def test_long_options_are_listed_in_full_and_shortened_on_buttons(sim: Sim
     labels = [t for t, cb, _ in buttons(out) if cb and cb.startswith("pl:pick")]
     assert any(t.endswith("…") and len(t) <= 32 for t in labels)  # its button is shortened
     assert any(t.endswith("کوتاه") for t in labels)
+
+
+async def test_answering_has_prev_but_no_skipping_ahead(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    await sim.send(PLAYER, f"/start q_{code}")
+    out = await sim.press(PLAYER, start_cb(quiz_id))
+    cbs = [cb for _, cb, _ in buttons(out)]
+    assert PlayCb(action="qnav", quiz_id=1).pack() not in cbs  # no «next» on an unanswered question
+    assert "▱" in texts(out)  # progress bar
+    out = await sim.send(PLAYER, "شیراز")  # wrong on purpose
+    assert "سؤال ۲ از ۲" in texts(out)
+    assert PlayCb(action="qnav", quiz_id=0).pack() in [cb for _, cb, _ in buttons(out)]  # «previous»
+    out = await sim.press(PLAYER, PlayCb(action="qnav", quiz_id=0).pack())
+    assert "جواب فعلی تو:</b> شیراز" in texts(out)
+    out = await sim.send(PLAYER, "تهران")  # change it → back to question 2 (still unanswered)
+    assert "سؤال ۲ از ۲" in texts(out)
+    out = await sim.send(PLAYER, "آبی")
+    assert "☑️ تهران" in texts(out)  # review shows the changed answer
+    assert "قبول شدی" in texts(await sim.press(PLAYER, PlayCb(action="submit").pack()))
+
+
+async def test_editor_full_crud(sim: Sim) -> None:
+    from sqlalchemy import select
+
+    from bot.db.models import Question
+    from bot.keyboards.callbacks import CreateCb, EdCb
+
+    quiz_id, _ = await make_owner_quiz(sim)  # active, 2 free-text questions
+    async with sim.sm() as s:
+        q1, q2 = (await s.execute(select(Question).order_by(Question.position))).scalars().all()
+    ed = lambda a, **kw: EdCb(action=a, quiz=quiz_id, **kw).pack()  # noqa: E731
+    # Rename the quiz (in-place prompt, then the updated screen).
+    await sim.press(OWNER, ed("title"))
+    assert "بهترین کوییز" in texts(await sim.send(OWNER, "بهترین کوییز"))
+    # Edit question text and answer.
+    await sim.press(OWNER, ed("qtext", q=q1.id))
+    assert "پایتخت کشور ما؟" in texts(await sim.send(OWNER, "پایتخت کشور ما؟"))
+    await sim.press(OWNER, ed("qans", q=q1.id))
+    assert "تهران بزرگ" in texts(await sim.send(OWNER, "تهران بزرگ"))
+    # Convert question 2 to multiple choice: its answer becomes option 1; add two more; pick correct.
+    out = await sim.press(OWNER, ed("tomc", q=q2.id))
+    assert "۱ از حداکثر ۶" in texts(out) and "آبی" in texts(out)
+    await sim.send(OWNER, "قرمز")
+    await sim.send(OWNER, "سبز")
+    await sim.press(OWNER, CreateCb(action="optdone").pack())
+    out = await sim.press(OWNER, CreateCb(action="correct", value=0).pack())
+    assert "چندگزینه‌ای" in texts(out)
+    # Option CRUD: rename option 2, add one, make option 3 correct, delete option 1.
+    await sim.press(OWNER, ed("otext", q=q2.id, o=1))
+    await sim.send(OWNER, "قرمز آتشی")
+    await sim.press(OWNER, ed("oadd", q=q2.id))
+    await sim.send(OWNER, "زرد")
+    await sim.press(OWNER, ed("ocorrect", q=q2.id, o=2))
+    assert S.ED_CANT_DEL_CORRECT in str(await sim.press(OWNER, ed("odel", q=q2.id, o=2)))
+    await sim.press(OWNER, ed("odel", q=q2.id, o=0))
+    async with sim.sm() as s:
+        q = await s.get(Question, q2.id)
+        assert q is not None and q.choices == ["قرمز آتشی", "سبز", "زرد"] and q.answer == "سبز"
+    # Reorder, add a question from the editor, delete one, back to free text.
+    await sim.press(OWNER, ed("up", q=q2.id))
+    await sim.press(OWNER, ed("addq"))
+    await sim.send(OWNER, "فصل محبوبم؟")
+    await sim.send(OWNER, "پاییز")
+    out = await sim.press(OWNER, CreateCb(action="finish").pack())  # published quiz → back to the editor
+    assert "بهترین کوییز" in texts(out) and "فصل محبوبم" in texts(out)
+    await sim.press(OWNER, ed("qdelok", q=q1.id))
+    await sim.press(OWNER, ed("totext", q=q2.id))
+    async with sim.sm() as s:
+        live = (
+            (
+                await s.execute(
+                    select(Question).where(Question.deleted_at.is_(None)).order_by(Question.position)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert [x.text for x in live] == ["رنگ مورد علاقه‌ام؟", "فصل محبوبم؟"] and live[0].choices is None
+        assert (await s.get(Question, q1.id)).deleted_at is not None  # type: ignore[union-attr]  # soft
+    # The pass mark follows the question count.
+    await sim.press(OWNER, ed("setk", o=2))
+    out = await sim.press(OWNER, ed("show"))
+    assert "حد قبولی: ۲ از ۲" in texts(out)

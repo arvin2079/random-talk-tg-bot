@@ -5,7 +5,7 @@
 {% set p = page.params %}
 <header class="page-head"><h1>🧩 کوییزها</h1><span class="muted">{{ page.total|fa }} کوییز</span></header>
 {% call toolbar(p, '/quizzes', 'شمارهٔ کوییز، آیدی/یوزرنیم سازنده، کد لینک، یا متن سؤال و جواب', ('owner',)) %}
-  {{ select('status', 'وضعیت', [('active','🟢 فعال'),('paused','⏸ متوقف'),('hidden','🚫 مخفی'),('deleted','🗑 حذف‌شده')], p) }}
+  {{ select('status', 'وضعیت', [('draft','📝 پیش‌نویس'),('active','🟢 فعال'),('paused','⏸ متوقف'),('hidden','🚫 مخفی'),('deleted','🗑 حذف‌شده')], p) }}
   {{ select('owner_sex', 'جنسیت سازنده', [('male','👨 آقا'),('female','👩 خانم')], p) }}
 {% endcall %}
 <div class="table-wrap">
@@ -18,7 +18,7 @@
   <tbody>
   {% for r in page.rows %}{% set q = r.Quiz %}
   <tr>
-    <td class="mono"><a href="/quizzes/{{ q.id }}">#{{ q.id }}</a></td>
+    <td><a href="/quizzes/{{ q.id }}" class="mono">#{{ q.id }}</a>{% if q.title %}<br><small>{{ q.title }}</small>{% endif %}</td>
     <td>{{ user_chip(r.User) }}</td>
     <td>{{ q.question_count|fa }}</td><td>{{ q.min_correct|fa }}</td>
     <td><a href="/attempts?quiz={{ q.id }}">{{ q.attempts_count|fa }}</a></td>

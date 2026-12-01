@@ -1,5 +1,4 @@
 import logging
-import random
 from datetime import UTC, datetime
 from html import escape
 from typing import Any
@@ -22,18 +21,18 @@ from bot.keyboards.quiz import (
     bookmarks_kb,
     choices_block,
     history_kb,
-    play_cancel_kb,
     play_card_kb,
-    play_choices_kb,
     play_fail_kb,
     play_next_kb,
+    play_question_kb,
     play_retry_kb,
+    play_review_kb,
 )
 from bot.provinces import PROVINCES, clean_selection
 from bot.provinces import name as province_name
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
-from bot.services import feed_history
+from bot.services import feed_history, panel
 from bot.services.judge import Judge, JudgeItem, JudgeUnavailable
 from bot.services.limits import Limits
 from bot.services.matching import (
@@ -46,7 +45,7 @@ from bot.services.matching import (
 )
 from bot.services.text import validate_text
 from bot.states import Play
-from bot.views import contact_card, fa, text_error
+from bot.views import contact_card, fa, quiz_title, short, text_error
 
 log = logging.getLogger(__name__)
 router = Router(name="play")
@@ -71,6 +70,7 @@ async def max_attempts(rs: RuntimeSettings) -> int:
 
 def card_text(quiz: Quiz, owner: User, left: int, mine: int, max_att: int) -> str:
     return S.PLAY_CARD.format(
+        title=quiz_title(quiz),
         sex=S.SEX_ICON.get(owner.sex or "", "❔"),
         province=province_name(owner.province) or S.NO_PROVINCE,
         bio=escape(owner.bio or "—"),  # owner text → always HTML-escaped
@@ -339,6 +339,7 @@ async def show_bookmarks(
             (
                 q.id,
                 S.BOOKMARK_ITEM.format(
+                    title=q.title or S.UNTITLED.format(id=fa(q.id)),
                     sex=S.SEX_ICON.get(o.sex or "", "❔"),
                     n=fa(q.question_count),
                     k=fa(q.min_correct),
@@ -419,7 +420,7 @@ async def show_history(
             lines.append(
                 S.HISTORY_LINE.format(
                     status=S.HISTORY_STATUS[status],
-                    id=fa(r.quiz.id),
+                    title=quiz_title(r.quiz),
                     sex=S.SEX_ICON.get(r.owner.sex or "", ""),
                     best=fa(r.best),
                     n=fa(r.quiz.question_count),
@@ -520,19 +521,80 @@ async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_
     return S.SHARED_REASONS["unavailable"]
 
 
-async def ask_question(target: Message, data: dict[str, Any], i: int) -> None:
-    """Send question i: free text (typed answer) or multiple choice (shuffled option buttons)."""
+def _progress(done: int, n: int) -> str:
+    seg = min(n, 10)
+    filled = round(seg * done / n) if n else 0
+    return "▰" * filled + "▱" * (seg - filled)
+
+
+async def _place(target: Message, state: FSMContext, text: str, markup: Any, *, edit: bool) -> None:
+    """Edit the quiz message in place, or send a new one (after a typed answer) and strip the old one."""
+    if edit:
+        await target.edit_text(text, reply_markup=markup)
+        await state.update_data(qmsg=target.message_id)
+        return
+    old = (await state.get_data()).get("qmsg")
+    sent = await target.answer(text, reply_markup=markup)
+    if isinstance(old, int) and old != sent.message_id and target.bot is not None:
+        await panel.strip_buttons(target.bot, target.chat.id, old)
+    await state.update_data(qmsg=sent.message_id)
+
+
+async def show_question(
+    target: Message, state: FSMContext, data: dict[str, Any], i: int, *, edit: bool
+) -> None:
+    """Question i with progress, the current answer if any, options (in the creator's order) and
+    navigation: «قبلی» always, «بعدی» only on questions already answered (no skipping ahead)."""
     texts: list[str] = data.get("texts", [])
+    answers: list[str] = data.get("answers", [])
     choices: list[list[str] | None] = data.get("choices") or [None] * len(texts)
-    text = S.QUESTION_N.format(i=fa(i + 1), n=fa(len(texts)), q=escape(texts[i]))
+    n = len(texts)
+    text = S.PLAY_QUESTION.format(
+        bar=_progress(len(answers), n), done=fa(len(answers)), n=fa(n), i=fa(i + 1), q=escape(texts[i])
+    )
     options = choices[i]
+    current = answers[i] if i < len(answers) else None
     if options:
-        order = random.sample(range(len(options)), len(options))
-        shown = [options[idx] for idx in order]  # full texts here: buttons may be cut off
-        text += "\n\n" + choices_block(shown) + "\n\n" + S.CHOICES_HINT
-        await target.answer(text, reply_markup=play_choices_kb(i, options, order))
+        text += "\n\n" + choices_block(options)
+        text += "\n\n" + (S.PLAY_CURRENT_CHOICE.format(a=escape(current)) if current else S.CHOICES_HINT)
     else:
-        await target.answer(text, reply_markup=play_cancel_kb())
+        text += "\n\n" + (S.PLAY_CURRENT_ANSWER.format(a=escape(current)) if current else S.PLAY_TYPE_ANSWER)
+    await state.update_data(cur=i)
+    markup = play_question_kb(i, n, len(answers), options, current)
+    await _place(target, state, text, markup, edit=edit)
+
+
+async def show_review(target: Message, state: FSMContext, data: dict[str, Any], *, edit: bool) -> None:
+    texts: list[str] = data.get("texts", [])
+    answers: list[str] = data.get("answers", [])
+    items = "\n".join(
+        S.PLAY_REVIEW_ITEM.format(i=fa(n), q=short(q, 70), a=escape(a))
+        for n, (q, a) in enumerate(zip(texts, answers, strict=False), start=1)
+    )
+    await state.update_data(cur=len(texts))
+    await _place(target, state, S.PLAY_REVIEW.format(items=items), play_review_kb(len(texts)), edit=edit)
+
+
+async def _advance(target: Message, state: FSMContext, i: int, *, edit: bool) -> None:
+    """After answering question i: the review once everything is answered, else the next question."""
+    data = await state.get_data()
+    if len(data.get("answers", [])) >= len(data.get("texts", [])):
+        await show_review(target, state, data, edit=edit)
+    else:
+        await show_question(target, state, data, i + 1, edit=edit)
+
+
+async def _set_answer(state: FSMContext, i: int, value: str) -> bool:
+    data = await state.get_data()
+    answers: list[str] = list(data.get("answers", []))
+    if i < len(answers):
+        answers[i] = value  # changing an earlier answer
+    elif i == len(answers):
+        answers.append(value)
+    else:
+        return False  # can't skip ahead
+    await state.update_data(answers=answers)
+    return True
 
 
 @router.callback_query(PlayCb.filter(F.action == "start"))
@@ -573,24 +635,27 @@ async def cb_start(
         "texts": [q.text for q in questions],
         "choices": [q.choices or None for q in questions],
         "answers": [],
+        "cur": 0,
+        "qmsg": None,
     }
     await state.update_data(data)
     await cb.answer()
     await cb.message.edit_reply_markup(reply_markup=None)
-    await ask_question(cb.message, data, 0)
+    await show_question(cb.message, state, data, 0, edit=False)
 
 
 @router.message(Play.answering)
-async def on_answer(
-    message: Message,
-    state: FSMContext,
-    user: User,
-    session: AsyncSession,
-    rs: RuntimeSettings,
-    limits: Limits,
-    judge: Judge,
-    bot: Bot,
-) -> None:
+async def on_answer(message: Message, state: FSMContext, rs: RuntimeSettings) -> None:
+    data = await state.get_data()
+    texts: list[str] = data.get("texts", [])
+    choices = data.get("choices") or [None] * len(texts)
+    i = int(data.get("cur") or 0)
+    if i >= len(texts):
+        await message.answer(S.PLAY_ON_REVIEW)
+        return
+    if choices[i]:
+        await message.answer(S.PICK_A_CHOICE)  # multiple choice: answered with the buttons only
+        return
     hi = await rs.get_int("answer_max_len")
     if not message.text:
         await message.answer(S.SEND_TEXT_ONLY)
@@ -599,25 +664,55 @@ async def on_answer(
     if err:
         await message.answer(text_error(err, min_len=1, max_len=hi))
         return
-    data = await state.get_data()
-    texts: list[str] = data.get("texts", [])
-    answers: list[str] = data.get("answers", [])
-    choices = data.get("choices") or [None] * len(texts)
-    if len(answers) < len(texts) and choices[len(answers)]:
-        await message.answer(S.PICK_A_CHOICE)  # multiple choice: answered with the buttons only
-        return
-    answers.append(answer)
-    await state.update_data(answers=answers)
-    if len(answers) < len(texts):
-        await ask_question(message, data, len(answers))
-        return
-    await finish_attempt(message, state, user, session, rs, limits, judge, bot)
+    if await _set_answer(state, i, answer):
+        await _advance(message, state, i, edit=False)
 
 
 @router.callback_query(Play.answering, PlayCb.filter(F.action == "pick"))
-async def cb_pick(
+async def cb_pick(cb: CallbackQuery, callback_data: PlayCb, state: FSMContext) -> None:
+    """A multiple-choice option was tapped (only on the question currently shown)."""
+    data = await state.get_data()
+    texts: list[str] = data.get("texts", [])
+    choices = data.get("choices") or [None] * len(texts)
+    i = callback_data.quiz_id  # question index
+    options = choices[i] if 0 <= i < len(choices) else None
+    idx = int(callback_data.src) if callback_data.src.isdigit() else -1
+    if i != data.get("cur") or not options or not 0 <= idx < len(options):
+        await cb.answer(S.NOT_FOUND)
+        return
+    await cb.answer(S.PICKED.format(choice=options[idx])[:190])
+    if await _set_answer(state, i, options[idx]) and isinstance(cb.message, Message):
+        await _advance(cb.message, state, i, edit=True)
+
+
+@router.callback_query(Play.answering, PlayCb.filter(F.action == "qnav"))
+async def cb_qnav(cb: CallbackQuery, callback_data: PlayCb, state: FSMContext) -> None:
+    """«قبلی» / «بعدی» / a number on the review screen: any question up to the first unanswered one."""
+    data = await state.get_data()
+    n, done = len(data.get("texts", [])), len(data.get("answers", []))
+    i = callback_data.quiz_id
+    if not 0 <= i <= min(done, n - 1):
+        await cb.answer(S.NOT_FOUND)
+        return
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await show_question(cb.message, state, data, i, edit=True)
+
+
+@router.callback_query(Play.answering, PlayCb.filter(F.action == "review"))
+async def cb_review(cb: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    if len(data.get("answers", [])) < len(data.get("texts", [])):
+        await cb.answer(S.NOT_FOUND)
+        return
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await show_review(cb.message, state, data, edit=True)
+
+
+@router.callback_query(Play.answering, PlayCb.filter(F.action == "submit"))
+async def cb_submit(
     cb: CallbackQuery,
-    callback_data: PlayCb,
     state: FSMContext,
     user: User,
     session: AsyncSession,
@@ -626,45 +721,28 @@ async def cb_pick(
     judge: Judge,
     bot: Bot,
 ) -> None:
-    """A multiple-choice option was tapped (only the current question's buttons count)."""
     data = await state.get_data()
-    texts: list[str] = data.get("texts", [])
-    answers: list[str] = data.get("answers", [])
-    choices = data.get("choices") or [None] * len(texts)
-    i = callback_data.quiz_id  # question index
-    options = choices[i] if 0 <= i < len(choices) else None
-    if i != len(answers) or not options or not callback_data.src.isdigit():
+    if len(data.get("answers", [])) != len(data.get("texts", [])):
         await cb.answer(S.NOT_FOUND)
         return
-    idx = int(callback_data.src)
-    if not 0 <= idx < len(options):
-        await cb.answer(S.NOT_FOUND)
-        return
-    answers.append(options[idx])
-    await state.update_data(answers=answers)
     await cb.answer()
-    if not isinstance(cb.message, Message):
-        return
-    await cb.message.edit_text(
-        S.QUESTION_N.format(i=fa(i + 1), n=fa(len(texts)), q=escape(texts[i]))
-        + "\n\n"
-        + S.PICKED.format(choice=escape(options[idx]))
-    )
-    if len(answers) < len(texts):
-        await ask_question(cb.message, data, len(answers))
-        return
-    await finish_attempt(cb.message, state, user, session, rs, limits, judge, bot)
+    if isinstance(cb.message, Message):
+        await cb.message.edit_reply_markup(reply_markup=None)
+        await finish_attempt(cb.message, state, user, session, rs, limits, judge, bot)
 
 
 async def resume_play(message: Message, state: FSMContext) -> None:
-    """«▶️ ادامه» after a menu tap mid-quiz: show the current question again (or the retry prompt)."""
+    """«▶️ ادامه» after a menu tap mid-quiz: show where the user was (question or review)."""
     if await state.get_state() == Play.review.state:
         await message.answer(S.JUDGE_DOWN, reply_markup=play_retry_kb())
         return
     data = await state.get_data()
-    i = len(data.get("answers", []))
-    if i < len(data.get("texts", [])):
-        await ask_question(message, data, i)
+    n = len(data.get("texts", []))
+    i = int(data.get("cur") or 0)
+    if i >= n and len(data.get("answers", [])) >= n:
+        await show_review(message, state, data, edit=False)
+    elif n:
+        await show_question(message, state, data, min(i, n - 1), edit=False)
 
 
 @router.callback_query(Play.review, PlayCb.filter(F.action == "retry"))

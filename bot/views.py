@@ -35,3 +35,9 @@ def text_error(err: TextError, *, min_len: int = 1, max_len: int = 0) -> str:
 
 def fa(n: int) -> str:
     return to_persian_digits(n)
+
+
+def quiz_title(quiz: object) -> str:
+    """The quiz's name for display (escaped), or «کوییز ۱۲» when it has none."""
+    title = getattr(quiz, "title", None)
+    return escape(title) if title else S.UNTITLED.format(id=fa(int(getattr(quiz, "id", 0))))
