@@ -145,6 +145,9 @@ def share_kb(link: str, invite: str) -> InlineKeyboardMarkup:
 
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_SHARE_SEND, url=f"https://t.me/share/url?url={quote(link)}&text={quote(invite)}")
+    # Opens the chat picker with «@bot » typed in: the user's quiz cards appear (inline mode).
+    b.button(text=S.BTN_SEND_IN_CHATS, switch_inline_query="")
+    b.adjust(1)
     return b.as_markup()
 
 

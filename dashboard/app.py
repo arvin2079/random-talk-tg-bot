@@ -5,6 +5,7 @@ import logging
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -270,6 +271,26 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
             request, "home.html", sess, stats=data, days=days, peak=peak, top=top, recent=recent, nav="home"
         )
 
+    # ------------------------------------------------------------ acquisition sources
+    @app.get("/sources", response_class=HTMLResponse)
+    async def sources(request: Request) -> Response:
+        sess = await auth(request)
+        period = request.query_params.get("period", "")
+        days = queries.PERIODS.get(period)
+        since = datetime.now(UTC) - timedelta(days=days) if days else None
+        async with db()() as s:
+            rows = await queries.source_stats(s, since)
+        if "bot_username" not in state:
+            try:
+                state["bot_username"] = (await state["bot"].me()).username or "gapquiz_bot"
+            except Exception:
+                return render(
+                    request, "sources.html", sess, rows=rows, period=period, bot="gapquiz_bot", nav="sources"
+                )
+        return render(
+            request, "sources.html", sess, rows=rows, period=period, bot=state["bot_username"], nav="sources"
+        )
+
     # ------------------------------------------------------------ required chats
     @app.get("/chats", response_class=HTMLResponse)
     async def chats(request: Request) -> Response:
@@ -349,9 +370,9 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
         if export:
             return csv_response(
                 "users",
-                ["id", "username", "telegram_name", "chosen_name", "sex", "province", "pref", "quizzes", "attempts", "passes",
+                ["id", "username", "telegram_name", "chosen_name", "sex", "province", "source", "pref", "quizzes", "attempts", "passes",
                  "received", "referrals", "open_reports", "banned", "deleted", "created", "last_seen", "bio"],
-                [[r.User.id, r.User.username, r.User.first_name, r.User.display_name, r.User.sex, r.User.province, r.User.see_pref,
+                [[r.User.id, r.User.username, r.User.first_name, r.User.display_name, r.User.sex, r.User.province, r.User.source, r.User.see_pref,
                   r.quizzes, r.attempts, r.passes, r.received, r.refs, r.reports, r.User.is_banned,
                   r.User.deleted_at, r.User.created_at, r.User.last_seen_at, r.User.bio] for r in page.rows],
             )  # fmt: skip
@@ -572,6 +593,7 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
         PREF=S.PREF_LABEL,
         REASONS=S.REPORT_REASONS,
         PROVINCES=PROVINCES,
+        source_label=queries.source_label,
         QuizStatus=QuizStatus,
         Sex=Sex,
         qs=listing.query_string,

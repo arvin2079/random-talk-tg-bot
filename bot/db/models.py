@@ -64,6 +64,8 @@ class User(Base):
     see_provinces: Mapped[list[str] | None] = mapped_column(JSON)
     onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     referred_by: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    # Where the user first came from (bot.services.links.source_for); set once, on the first /start.
+    source: Mapped[str | None] = mapped_column(String(40), index=True)
     referral_credited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     referral_bonus: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     is_banned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

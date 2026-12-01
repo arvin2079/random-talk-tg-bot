@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}منابع جذب{% endblock %}
+{% block content %}
+<header class="page-head"><h1>📈 منابع جذب</h1><span class="muted">کاربران از کجا آمده‌اند و چقدرشان فعال شده‌اند</span></header>
+
+<form method="get" action="/sources" class="toolbar">
+  <label class="field"><span>بازهٔ عضویت</span>
+    <select name="period">
+      <option value="">همه</option>
+      {% for value, text in [('1d','۲۴ ساعت'),('7d','۷ روز'),('30d','۳۰ روز'),('90d','۹۰ روز')] %}
+      <option value="{{ value }}" {{ 'selected' if period == value }}>{{ text }}</option>{% endfor %}
+    </select>
+  </label>
+  <div class="toolbar-actions"><button>🔍 اعمال</button></div>
+</form>
+
+<div class="table-wrap">
+<table class="table">
+  <thead><tr>
+    <th>منبع</th><th>عضو شدند</th><th>ثبت‌نام کامل</th><th>کوییز ساختند</th><th>کوییز حل کردند</th>
+    <th>آشنا شدند</th><th>روزهای بعد برگشتند</th>
+  </tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr>
+    <td class="nowrap"><a href="/users?source={{ r.source or 'none' }}">{{ r.label }}</a></td>
+    <td><b>{{ r.joined|fa }}</b></td>
+    {% for k in ('onboarded', 'made', 'played', 'passed', 'returned') %}
+    <td>{{ r[k]|fa }} <span class="muted">({{ r.rates[k]|fa }}٪)</span></td>
+    {% endfor %}
+  </tr>
+  {% else %}<tr><td colspan="7" class="empty">هنوز کاربری در این بازه نیامده.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+
+<section class="card">
+  <div class="card-head"><h2>🔗 ساختن لینک کمپین</h2></div>
+  <p>برای هر جایی که تبلیغ می‌کنی یک لینک جدا بساز تا این‌جا جدا شمرده شود:</p>
+  <p class="mono" dir="ltr">https://t.me/{{ bot }}?start=src_<b>NAME</b></p>
+  <p class="muted">NAME فقط حروف انگلیسی، عدد، <span dir="ltr">_</span> و <span dir="ltr">-</span> (حداکثر ۳۲ حرف). مثال‌ها:</p>
+  <ul class="mono" dir="ltr">
+    <li>https://t.me/{{ bot }}?start=src_insta_memepage</li>
+    <li>https://t.me/{{ bot }}?start=src_tg_movies</li>
+    <li>https://t.me/{{ bot }}?start=src_x_thread1</li>
+  </ul>
+  <p class="muted">منبع هر کاربر فقط یک بار، در اولین ورودش ثبت می‌شود. لینک کوییزها، کارت‌های inline و لینک‌های دعوت خودکار جدا شمرده می‌شوند.</p>
+</section>
+{% endblock %}

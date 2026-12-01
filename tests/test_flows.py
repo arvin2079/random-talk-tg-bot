@@ -712,3 +712,62 @@ async def test_multiple_choice_never_reaches_the_ai_judge() -> None:
     assert j.seen == []  # all multiple choice: no AI call at all
     assert await score_answers(j, [mc, free], ["سبز", "tehran"]) == [False, True]  # type: ignore[arg-type]
     assert [i.question for i in j.seen] == ["شهر؟"]  # only the free-text question went to the AI
+
+
+async def inline(sim: Sim, uid: int) -> list[TelegramMethod[Any]]:
+    from aiogram.types import InlineQuery
+
+    start = len(sim.rec.calls)
+    sim._uid += 1
+    q = InlineQuery(id=str(sim._uid), from_user=sim._tg_user(uid), query="", offset="")
+    await sim.dp.feed_update(sim.bot, Update(update_id=sim._uid, inline_query=q))
+    return sim.rec.calls[start:]
+
+
+async def test_first_start_records_the_source_once(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await sim.send(NEWBIE, "/start src_Insta-Meme1")
+    await sim.send(NEWBIE, "/start src_other")  # later links don't overwrite the first source
+    await sim.send(PLAYER + 1, f"/start qi_{code}")  # a card sent with inline mode
+    await sim.send(PLAYER + 2, f"/start q_{code}")
+    await sim.send(PLAYER + 3, "/start")
+    async with sim.sm() as s:
+        got = {uid: (await s.get(User, uid)).source for uid in (NEWBIE, PLAYER + 1, PLAYER + 2, PLAYER + 3)}  # type: ignore[union-attr]
+        assert got == {
+            NEWBIE: "src:insta-meme1",
+            PLAYER + 1: "inline",
+            PLAYER + 2: "quiz_link",
+            PLAYER + 3: "direct",
+        }
+        inline_user = await s.get(User, PLAYER + 1)
+        assert inline_user is not None and inline_user.referred_by == OWNER  # qi_ works like a quiz link
+    _ = quiz_id
+
+
+async def test_inline_mode_offers_quiz_cards(sim: Sim) -> None:
+    from aiogram.methods import AnswerInlineQuery
+
+    quiz_id, code = await make_owner_quiz(sim)
+    calls = await inline(sim, OWNER)
+    answer = next(c for c in calls if isinstance(c, AnswerInlineQuery))
+    texts_ = [r.input_message_content.message_text for r in answer.results]  # type: ignore[union-attr]
+    assert any(f"start=qi_{code}" in t and "عاشق کتاب و کوه" in t for t in texts_)
+    assert any(f"start=ref_{OWNER}" in t for t in texts_)  # plus an invite card
+    assert answer.is_personal
+    # Someone who never used the bot: just an invite, and no user row is created.
+    calls = await inline(sim, 777)
+    answer = next(c for c in calls if isinstance(c, AnswerInlineQuery))
+    assert [r.id for r in answer.results] == ["invite"] and answer.button is not None
+    async with sim.sm() as s:
+        assert await s.get(User, 777) is None
+    _ = quiz_id
+
+
+def test_source_and_payload_parsing() -> None:
+    from bot.services.links import find_payload, source_for
+
+    assert source_for("") == "direct" and source_for("q_abcd") == "quiz_link"
+    assert source_for("qi_abcd") == "inline" and source_for("inline") == "inline"
+    assert source_for("ref_12") == "invite" and source_for("src_TG_movies") == "src:tg_movies"
+    assert source_for("src_" + "x" * 40) == "other" and source_for("hello") == "other"
+    assert find_payload("https://t.me/gapquiz_bot?start=qi_AbC12") == "q_AbC12"

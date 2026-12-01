@@ -32,7 +32,7 @@ async def client(tmp_path: Any) -> AsyncIterator[httpx.AsyncClient]:
     async with sm() as s, s.begin():
         s.add_all(
             [
-                User(id=1, username="owner_one", first_name="Sara", sex="female", bio="عاشق کتاب", onboarded_at=now, display_name="سارا جون"),
+                User(id=1, username="owner_one", first_name="Sara", sex="female", bio="عاشق کتاب", onboarded_at=now, display_name="سارا جون", source="src:insta1"),
                 User(id=2, username="player_two", first_name="Ali", sex="male", bio="=HYPERLINK(\"x\")", onboarded_at=now),
                 User(id=3, username="evil", first_name="<script>alert(1)</script>", sex="male", bio="100% real", onboarded_at=now, is_banned=True),
             ]
@@ -83,7 +83,7 @@ async def test_all_pages_render(client: httpx.AsyncClient) -> None:
     await login(client)
     for path in (
         "/", "/users", "/quizzes", "/attempts", "/attempts?result=passed", "/reports", "/chats",
-        "/settings", "/broadcast", "/users/1", "/users/3", "/quizzes/1",
+        "/settings", "/broadcast", "/users/1", "/users/3", "/quizzes/1", "/sources", "/sources?period=7d",
     ):  # fmt: skip
         r = await client.get(path)
         assert r.status_code == 200, (path, r.text[:300])
@@ -151,3 +151,11 @@ def test_jalali_conversion() -> None:
     assert gregorian_to_jalali(2026, 11, 30) == (1405, 9, 9)
     assert gregorian_to_jalali(2024, 3, 20) == (1403, 1, 1)
     assert date(2026, 11, 30)  # sanity
+
+
+async def test_sources_page_counts_campaigns(client: httpx.AsyncClient) -> None:
+    await login(client)
+    html = (await client.get("/sources")).text
+    assert "کمپین: insta1" in html and "قبل از ردیابی" in html and "?start=src_" in html
+    only = (await client.get("/users?source=src:insta1")).text
+    assert "owner_one" in only and "player_two" not in only

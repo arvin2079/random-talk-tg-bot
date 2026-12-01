@@ -23,6 +23,7 @@
       <dt>نام انتخابی</dt><dd>{{ u.display_name or '—' }}</dd>
       <dt>نام تلگرام</dt><dd>{{ u.first_name or '—' }}</dd>
       <dt>جنسیت</dt><dd>{{ SEX.get(u.sex or '', '—') }}</dd>
+      <dt>منبع جذب</dt><dd>{{ source_label(u.source) }}</dd>
       <dt>استان</dt><dd>{{ PROVINCES.get(u.province or '', '—') }}</dd>
       <dt>فیلتر کوییز</dt><dd>{{ PREF.get(u.see_pref, '—') }}</dd>
       <dt>استان‌های پیشنهادی</dt><dd>{% if u.see_provinces %}{% for c in u.see_provinces %}<span class="badge">{{ PROVINCES.get(c, c) }}</span> {% endfor %}{% else %}همهٔ استان‌ها{% endif %}</dd>

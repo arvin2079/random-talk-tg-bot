@@ -9,7 +9,7 @@ from bot.db.models import User
 from bot.keyboards.callbacks import JOIN_CHECK
 from bot.keyboards.main import join_gate
 from bot.middlewares.core import Handler
-from bot.services.links import find_payload
+from bot.services.links import find_payload, source_for
 from bot.services.membership import MembershipService
 
 
@@ -68,6 +68,10 @@ async def capture_start_payload(data: dict[str, Any], text: str) -> None:
     user: User = data["user"]
     session = data["session"]
     payload = start_payload(text)
+    if data.get("is_new_user") and user.source is None:
+        user.source = source_for(payload)
+    if payload.startswith("qi_"):  # a quiz card sent with inline mode: same as a quiz link
+        payload = "q_" + payload[3:]
     referrer_id: int | None = None
     if payload.startswith("q_"):
         code = payload[2:]

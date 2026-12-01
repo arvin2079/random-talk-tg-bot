@@ -30,6 +30,7 @@ USER_FILTERS: dict[str, Any] = {
     "status": ("active", "banned", "deleted", "incomplete", "blocked_bot"),
     "pref": ("male", "female", "both"),
     "province": (*PROVINCES, "none"),
+    "source": None,  # free value (campaign names), or "none" = before tracking
 }
 
 
@@ -83,6 +84,10 @@ async def list_users(session: AsyncSession, p: ListParams) -> Page:
         stmt = stmt.where(User.sex == f["sex"])
     if "pref" in f:
         stmt = stmt.where(User.see_pref == f["pref"])
+    if f.get("source") == "none":
+        stmt = stmt.where(User.source.is_(None))
+    elif "source" in f:
+        stmt = stmt.where(User.source == f["source"])
     if f.get("province") == "none":
         stmt = stmt.where(User.province.is_(None))
     elif "province" in f:
@@ -370,3 +375,64 @@ async def recent_attempts(session: AsyncSession, limit: int = 8) -> list[Any]:
 
 
 _ = and_  # re-exported helper for callers composing extra conditions
+
+
+# ------------------------------------------------------------------------------------- sources
+SOURCE_LABELS = {
+    "direct": "🔗 مستقیم (بدون لینک)",
+    "quiz_link": "🧩 لینک کوییز",
+    "inline": "📤 کارت درون‌خطی (inline)",
+    "invite": "🎁 دعوت دوستان",
+    "other": "❔ سایر",
+}
+
+
+def source_label(source: str | None) -> str:
+    if source is None:
+        return "⏳ قبل از ردیابی"
+    if source.startswith("src:"):
+        return f"📣 کمپین: {source[4:]}"
+    return SOURCE_LABELS.get(source, source)
+
+
+async def source_stats(session: AsyncSession, since: datetime | None) -> list[dict[str, Any]]:
+    """Funnel per acquisition source: joined → finished signup → made a quiz / played / connected →
+    came back on a later day. Aggregated in Python (one row per user, small columns)."""
+    made = exists().where(Quiz.owner_id == User.id)
+    played = exists().where(Attempt.user_id == User.id)
+    passed = exists().where(Attempt.user_id == User.id, Attempt.passed.is_(True))
+    stmt = select(
+        User.source,
+        User.created_at,
+        User.last_seen_at,
+        User.onboarded_at.is_not(None).label("onboarded"),
+        made.label("made"),
+        played.label("played"),
+        passed.label("passed"),
+    )
+    if since is not None:
+        stmt = stmt.where(User.created_at >= since)
+    rows: dict[str | None, dict[str, Any]] = {}
+    for r in (await session.execute(stmt)).all():
+        d = rows.setdefault(
+            r.source,
+            {"source": r.source, "label": source_label(r.source), "joined": 0, "onboarded": 0,
+             "made": 0, "played": 0, "passed": 0, "returned": 0},
+        )  # fmt: skip
+        d["joined"] += 1
+        d["onboarded"] += int(bool(r.onboarded))
+        d["made"] += int(bool(r.made))
+        d["played"] += int(bool(r.played))
+        d["passed"] += int(bool(r.passed))
+        created, seen = r.created_at, r.last_seen_at
+        if created is not None and seen is not None:
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            if seen.tzinfo is None:
+                seen = seen.replace(tzinfo=UTC)
+            d["returned"] += int(seen - created >= timedelta(days=1))
+    out = sorted(rows.values(), key=lambda d: d["joined"], reverse=True)
+    for d in out:
+        n = d["joined"] or 1
+        d["rates"] = {k: round(100 * d[k] / n) for k in ("onboarded", "made", "played", "passed", "returned")}
+    return out

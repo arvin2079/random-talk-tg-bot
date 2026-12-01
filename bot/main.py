@@ -84,6 +84,9 @@ def build_dispatcher(
         observer.outer_middleware(UserMiddleware(redis))
         observer.outer_middleware(ForceJoinMiddleware(membership))
         observer.outer_middleware(OnboardingGateMiddleware())
+    # Inline queries come from any chat and from people who may never have started the bot:
+    # only a DB session (no user row is created, no join gate).
+    dp.inline_query.outer_middleware(DbSessionMiddleware(sm))
     dp.include_router(errors_router)
     dp.include_routers(*all_routers())
     return dp

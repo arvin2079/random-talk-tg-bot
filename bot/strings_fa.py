@@ -398,6 +398,24 @@ INVITE = (
 INVITE_POST = "🔮 بیا گپ‌کوییز؛ با حل کوییزِ همدیگر آشنا می‌شویم!\n\n👈 {link}"
 REFERRAL_CREDITED = "🎁 یکی از دوستانت با لینک تو عضو شد! یک کوییز به سهمیهٔ روزانه‌ات اضافه شد."
 
+# ---------- inline mode (@gapquiz_bot in any chat) ----------
+INLINE_QUIZ_TITLE = "🔮 کوییز {id} من • {n} سؤال"
+INLINE_QUIZ_DESC = "برای قبولی {k} جواب درست لازم است؛ بفرست تا دوستانت امتحانش کنند"
+INLINE_QUIZ_MSG = (
+    "🔮 <b>کوییز منو حل کن!</b>\n\n"
+    "💬 {bio}\n\n"
+    "❓ {n} سؤال • 🎯 قبولی با {k} جواب درست\n"
+    "اگر قبول شوی، با هم آشنا می‌شویم 😉\n\n"
+    "👈 {link}"
+)
+INLINE_INVITE_TITLE = "🎁 دعوت به گپ‌کوییز"
+INLINE_INVITE_DESC = "با حل کوییزِ همدیگر آشنا شوید؛ آشنایی از راه ذهن، نه عکس"
+BTN_INLINE_SOLVE = "🔮 حل کوییز"
+BTN_INLINE_JOIN = "🚀 شروع گپ‌کوییز"
+INLINE_NO_QUIZ = "➕ اول یک کوییز بساز"
+INLINE_JOIN = "🚀 ورود به گپ‌کوییز"
+BTN_SEND_IN_CHATS = "📤 فرستادن در چت‌ها"
+
 # ---------- ops alerts ----------
 ALERT_AUTOHIDE = "🚩 کاربر {id} به {n} گزارش رسید و کوییزهایش خودکار مخفی شد."
 
