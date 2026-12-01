@@ -11,18 +11,18 @@ class OnboardCb(CallbackData, prefix="ob"):
 
 
 class CreateCb(CallbackData, prefix="qc"):
-    action: str  # finish | cancel | k | publish
+    action: str  # finish | cancel | k | publish | mc (make multiple choice) | correct
     value: int = 0
 
 
 class MyQuizCb(CallbackData, prefix="mq"):
-    action: str  # list | view | pause | resume | del | delok | k | setk | edit | ans | share
+    action: str  # list | view | pause | resume | del | delok | k | setk | edit | ans | setc | share
     quiz_id: int = 0
     extra: int = 0
 
 
 class PlayCb(CallbackData, prefix="pl"):
-    action: str  # next | prev | start | skip | cancel | retry | save | unsave | saved | open | view | history
+    action: str  # next | prev | pick | start | skip | cancel | retry | save | unsave | saved | open | view | history
     quiz_id: int = 0
     src: str = ""  # where a card was shown: r=random feed, s=saved list, v=history/share link
 

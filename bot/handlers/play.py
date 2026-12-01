@@ -1,6 +1,8 @@
 import logging
+import random
 from datetime import UTC, datetime
 from html import escape
+from typing import Any
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramForbiddenError
@@ -13,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import Attempt, Bookmark, Quiz, SeePref, Skip, User
+from bot.db.models import Attempt, Bookmark, Question, Quiz, SeePref, Skip, User
 from bot.keyboards.callbacks import PlayCb, ProfileCb
 from bot.keyboards.main import peer_kb, with_home
 from bot.keyboards.quiz import (
@@ -21,6 +23,7 @@ from bot.keyboards.quiz import (
     history_kb,
     play_cancel_kb,
     play_card_kb,
+    play_choices_kb,
     play_fail_kb,
     play_next_kb,
     play_retry_kb,
@@ -526,6 +529,19 @@ async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_
     return S.SHARED_REASONS["unavailable"]
 
 
+async def ask_question(target: Message, data: dict[str, Any], i: int) -> None:
+    """Send question i: free text (typed answer) or multiple choice (shuffled option buttons)."""
+    texts: list[str] = data.get("texts", [])
+    choices: list[list[str] | None] = data.get("choices") or [None] * len(texts)
+    text = S.QUESTION_N.format(i=fa(i + 1), n=fa(len(texts)), q=escape(texts[i]))
+    options = choices[i]
+    if options:
+        order = random.sample(range(len(options)), len(options))
+        await target.answer(text, reply_markup=play_choices_kb(i, options, order))
+    else:
+        await target.answer(text, reply_markup=play_cancel_kb())
+
+
 @router.callback_query(PlayCb.filter(F.action == "start"))
 async def cb_start(
     cb: CallbackQuery,
@@ -557,15 +573,18 @@ async def cb_start(
     await state.clear()
     await state.set_state(Play.answering)
     # Correct answers are never put in FSM storage; only question ids/texts.
-    await state.update_data(
-        quiz_id=quiz.id, qids=[q.id for q in questions], texts=[q.text for q in questions], answers=[]
-    )
+    # Multiple-choice options are public; which one is correct never leaves the DB.
+    data: dict[str, Any] = {
+        "quiz_id": quiz.id,
+        "qids": [q.id for q in questions],
+        "texts": [q.text for q in questions],
+        "choices": [q.choices or None for q in questions],
+        "answers": [],
+    }
+    await state.update_data(data)
     await cb.answer()
     await cb.message.edit_reply_markup(reply_markup=None)
-    await cb.message.answer(
-        S.QUESTION_N.format(i=fa(1), n=fa(len(questions)), q=escape(questions[0].text)),
-        reply_markup=play_cancel_kb(),
-    )
+    await ask_question(cb.message, data, 0)
 
 
 @router.message(Play.answering)
@@ -590,16 +609,58 @@ async def on_answer(
     data = await state.get_data()
     texts: list[str] = data.get("texts", [])
     answers: list[str] = data.get("answers", [])
+    choices = data.get("choices") or [None] * len(texts)
+    if len(answers) < len(texts) and choices[len(answers)]:
+        await message.answer(S.PICK_A_CHOICE)  # multiple choice: answered with the buttons only
+        return
     answers.append(answer)
     await state.update_data(answers=answers)
     if len(answers) < len(texts):
-        i = len(answers)
-        await message.answer(
-            S.QUESTION_N.format(i=fa(i + 1), n=fa(len(texts)), q=escape(texts[i])),
-            reply_markup=play_cancel_kb(),
-        )
+        await ask_question(message, data, len(answers))
         return
     await finish_attempt(message, state, user, session, rs, limits, judge, bot)
+
+
+@router.callback_query(Play.answering, PlayCb.filter(F.action == "pick"))
+async def cb_pick(
+    cb: CallbackQuery,
+    callback_data: PlayCb,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+    judge: Judge,
+    bot: Bot,
+) -> None:
+    """A multiple-choice option was tapped (only the current question's buttons count)."""
+    data = await state.get_data()
+    texts: list[str] = data.get("texts", [])
+    answers: list[str] = data.get("answers", [])
+    choices = data.get("choices") or [None] * len(texts)
+    i = callback_data.quiz_id  # question index
+    options = choices[i] if 0 <= i < len(choices) else None
+    if i != len(answers) or not options or not callback_data.src.isdigit():
+        await cb.answer(S.NOT_FOUND)
+        return
+    idx = int(callback_data.src)
+    if not 0 <= idx < len(options):
+        await cb.answer(S.NOT_FOUND)
+        return
+    answers.append(options[idx])
+    await state.update_data(answers=answers)
+    await cb.answer()
+    if not isinstance(cb.message, Message):
+        return
+    await cb.message.edit_text(
+        S.QUESTION_N.format(i=fa(i + 1), n=fa(len(texts)), q=escape(texts[i]))
+        + "\n\n"
+        + S.PICKED.format(choice=escape(options[idx]))
+    )
+    if len(answers) < len(texts):
+        await ask_question(cb.message, data, len(answers))
+        return
+    await finish_attempt(cb.message, state, user, session, rs, limits, judge, bot)
 
 
 async def resume_play(message: Message, state: FSMContext) -> None:
@@ -608,13 +669,9 @@ async def resume_play(message: Message, state: FSMContext) -> None:
         await message.answer(S.JUDGE_DOWN, reply_markup=play_retry_kb())
         return
     data = await state.get_data()
-    texts: list[str] = data.get("texts", [])
     i = len(data.get("answers", []))
-    if i < len(texts):
-        await message.answer(
-            S.QUESTION_N.format(i=fa(i + 1), n=fa(len(texts)), q=escape(texts[i])),
-            reply_markup=play_cancel_kb(),
-        )
+    if i < len(data.get("texts", [])):
+        await ask_question(message, data, i)
 
 
 @router.callback_query(Play.review, PlayCb.filter(F.action == "retry"))
@@ -647,6 +704,26 @@ async def cb_cancel(cb: CallbackQuery, state: FSMContext) -> None:
 @router.callback_query(PlayCb.filter())
 async def stale(cb: CallbackQuery) -> None:
     await cb.answer(S.NOT_FOUND)
+
+
+async def score_answers(judge: Judge, questions: list[Question], answers: list[str]) -> list[bool]:
+    """Multiple choice: exact match with the correct option (no AI). Free text: the AI judge,
+    called only when the quiz has free-text questions."""
+    verdicts: list[bool | None] = [
+        (a == q.answer and a in q.choices) if q.choices else None
+        for q, a in zip(questions, answers, strict=True)
+    ]
+    open_idx = [i for i, v in enumerate(verdicts) if v is None]
+    if open_idx:
+        ai = await judge.judge(
+            [
+                JudgeItem(question=questions[i].text, expected=questions[i].answer, given=answers[i])
+                for i in open_idx
+            ]
+        )
+        for i, ok in zip(open_idx, ai, strict=True):
+            verdicts[i] = ok
+    return [bool(v) for v in verdicts]
 
 
 async def finish_attempt(
@@ -685,12 +762,7 @@ async def finish_attempt(
 
         status = await message.answer(S.CHECKING)
         try:
-            verdicts = await judge.judge(
-                [
-                    JudgeItem(question=q.text, expected=q.answer, given=a)
-                    for q, a in zip(questions, answers, strict=True)
-                ]
-            )
+            verdicts = await score_answers(judge, questions, answers)
         except JudgeUnavailable:
             await state.set_state(Play.review)
             await status.edit_text(S.JUDGE_DOWN, reply_markup=play_retry_kb())

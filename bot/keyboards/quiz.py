@@ -173,3 +173,44 @@ def play_retry_kb() -> InlineKeyboardMarkup:
     b.button(text=S.BTN_RETRY, callback_data=PlayCb(action="retry"))
     b.button(text=S.BTN_CANCEL, callback_data=PlayCb(action="cancel"))
     return b.as_markup()
+
+
+def create_answer_kb() -> InlineKeyboardMarkup:
+    """Prompt for a question's answer: type it, or switch the question to multiple choice."""
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_MAKE_MC, callback_data=CreateCb(action="mc"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    return b.as_markup()
+
+
+def correct_choice_kb(choices: list[str]) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for i, choice in enumerate(choices):
+        b.button(text=choice, callback_data=CreateCb(action="correct", value=i))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    b.adjust(*([1] * len(choices)), 1)
+    return b.as_markup()
+
+
+def play_choices_kb(question_index: int, choices: list[str], order: list[int]) -> InlineKeyboardMarkup:
+    """Options in `order` (shuffled); the callback carries the option's original index."""
+    b = InlineKeyboardBuilder()
+    for idx in order:
+        b.button(text=choices[idx], callback_data=PlayCb(action="pick", quiz_id=question_index, src=str(idx)))
+    b.button(text=S.BTN_CANCEL, callback_data=PlayCb(action="cancel"))
+    b.adjust(*([1] * len(order)), 1)
+    return b.as_markup()
+
+
+def set_correct_kb(quiz_id: int, question: Question) -> InlineKeyboardMarkup:
+    """Owner changes the correct option of a multiple-choice question (extra = question id * 10 + index)."""
+    b = InlineKeyboardBuilder()
+    for i, choice in enumerate(question.choices or []):
+        mark = "✅ " if choice == question.answer else ""
+        b.button(
+            text=f"{mark}{choice}",
+            callback_data=MyQuizCb(action="setc", quiz_id=quiz_id, extra=question.id * 10 + i),
+        )
+    b.button(text=S.BTN_CANCEL, callback_data=MyQuizCb(action="view", quiz_id=quiz_id))
+    b.adjust(1)
+    return b.as_markup()

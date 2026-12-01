@@ -634,3 +634,81 @@ async def test_profile_text_edit_has_cancel_and_returns_to_profile(sim: Sim) -> 
     await sim.press(PLAYER, ProfileCb(action="bio").pack())
     out = texts(await sim.send(PLAYER, "عاشق کوه و کتاب و قهوه"))
     assert S.BIO_UPDATED in out and "عاشق کوه و کتاب و قهوه" in out and "پروفایل تو" in out
+
+
+async def test_create_multiple_choice_question(sim: Sim) -> None:
+    from sqlalchemy import select
+
+    from bot.db.models import Question
+    from bot.keyboards.callbacks import CreateCb
+
+    await make_player(sim)
+    await sim.send(PLAYER, S.BTN_CREATE)
+    out = await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
+    assert CreateCb(action="mc").pack() in [cb for _, cb, _ in buttons(out)]
+    out = await sim.press(PLAYER, CreateCb(action="mc").pack())
+    assert "هر گزینه در یک خط" in texts(out)
+    assert "بین" in texts(await sim.send(PLAYER, "فقط یکی"))  # too few options
+    assert S.CREATE_CHOICES_DUP in texts(await sim.send(PLAYER, "کباب\nکباب"))
+    out = await sim.send(PLAYER, "کباب\n\nقرمه‌سبزی\nپیتزا")
+    labels = [t for t, cb, _ in buttons(out) if cb and cb.startswith("qc:correct")]
+    assert labels == ["کباب", "قرمه‌سبزی", "پیتزا"]
+    out = await sim.press(PLAYER, CreateCb(action="correct", value=1).pack())
+    assert "ثبت شد" in texts(out)
+    await sim.press(PLAYER, CreateCb(action="finish").pack())
+    out = await sim.press(PLAYER, CreateCb(action="k", value=1).pack())
+    assert "✅ <b>قرمه‌سبزی</b>" in texts(out) and "▫️ کباب" in texts(out)  # preview marks the right one
+    await sim.press(PLAYER, CreateCb(action="publish").pack())
+    async with sim.sm() as s:
+        q = (await s.execute(select(Question))).scalar_one()
+        assert q.choices == ["کباب", "قرمه‌سبزی", "پیتزا"] and q.answer == "قرمه‌سبزی"
+
+
+async def test_answer_mixed_quiz_with_choice_buttons(sim: Sim) -> None:
+    async with sim.sm() as s, s.begin():
+        s.add(
+            User(
+                id=OWNER,
+                username="the_owner",
+                sex="female",
+                bio="عاشق کتاب و کوه",
+                onboarded_at=datetime.now(UTC),
+            )
+        )
+        await s.flush()
+        quiz = await quiz_repo.create_quiz(
+            s, OWNER, [("رنگ محبوبم؟", "آبی", ["قرمز", "آبی", "سبز"]), ("پایتخت ایران؟", "تهران")], 2
+        )
+        qid, code = quiz.id, quiz.share_code
+    await make_player(sim)
+    await sim.send(PLAYER, f"/start q_{code}")
+    out = await sim.press(PLAYER, start_cb(qid))
+    picks = {t: cb for t, cb, _ in buttons(out) if cb and cb.startswith("pl:pick")}
+    assert set(picks) == {"قرمز", "آبی", "سبز"}
+    assert S.PICK_A_CHOICE in texts(await sim.send(PLAYER, "آبی"))  # typing doesn't answer a choice question
+    out = await sim.press(PLAYER, picks["آبی"])
+    assert "انتخاب تو: آبی" in texts(out) and "سؤال ۲ از ۲" in texts(out)
+    assert S.NOT_FOUND in str(await sim.press(PLAYER, picks["قرمز"]))  # old buttons can't change the answer
+    out = await sim.send(PLAYER, "تهران")
+    assert "قبول شدی" in texts(out)
+
+
+async def test_multiple_choice_never_reaches_the_ai_judge() -> None:
+    from bot.db.models import Question
+    from bot.handlers.play import score_answers
+
+    class RecordingJudge:
+        def __init__(self) -> None:
+            self.seen: list[Any] = []
+
+        async def judge(self, items: list[Any]) -> list[bool]:
+            self.seen.extend(items)
+            return [True for _ in items]
+
+    mc = Question(text="رنگ؟", answer="آبی", choices=["قرمز", "آبی"])
+    free = Question(text="شهر؟", answer="تهران", choices=None)
+    j = RecordingJudge()
+    assert await score_answers(j, [mc, mc], ["آبی", "قرمز"]) == [True, False]  # type: ignore[arg-type]
+    assert j.seen == []  # all multiple choice: no AI call at all
+    assert await score_answers(j, [mc, free], ["سبز", "tehran"]) == [False, True]  # type: ignore[arg-type]
+    assert [i.question for i in j.seen] == ["شهر؟"]  # only the free-text question went to the AI

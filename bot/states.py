@@ -11,6 +11,8 @@ class Onboarding(StatesGroup):
 class CreateQuiz(StatesGroup):
     question = State()
     answer = State()
+    choices = State()  # multiple choice: waiting for the options
+    correct = State()  # multiple choice: waiting for the correct option to be tapped
     min_correct = State()
     preview = State()
 

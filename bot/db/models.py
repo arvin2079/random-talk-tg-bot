@@ -21,6 +21,8 @@ BigId = BigInteger().with_variant(Integer(), "sqlite")
 
 
 NAME_MAX_LEN = 32
+MIN_CHOICES, MAX_CHOICES = 2, 6
+CHOICE_MAX_LEN = 60
 
 
 class Base(DeclarativeBase):
@@ -101,7 +103,9 @@ class Question(Base):
     quiz_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), index=True)
     position: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
-    answer: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text)  # free-text reference answer, or the correct choice's text
+    # Multiple choice: the options (2..MAX_CHOICES), checked by exact match without the AI judge.
+    choices: Mapped[list[str] | None] = mapped_column(JSON)
 
 
 class Attempt(Base):

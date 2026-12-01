@@ -37,7 +37,7 @@
   <div class="card-head"><h2>سؤال‌ها و جواب‌های سازنده</h2></div>
   <table class="table">
     <thead><tr><th>#</th><th>سؤال</th><th>جواب درست</th></tr></thead>
-    {% for x in questions %}<tr><td>{{ x.position|fa }}</td><td class="pre">{{ x.text }}</td><td class="pre"><b>{{ x.answer }}</b></td></tr>
+    {% for x in questions %}<tr><td>{{ x.position|fa }}</td><td class="pre">{{ x.text }}</td><td class="pre"><b>{{ x.answer }}</b>{% if x.choices %}<br><span class="badge">🔘 چندگزینه‌ای</span> {% for c in x.choices %}{% if c != x.answer %}<span class="muted">{{ c }}</span>{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}{% endif %}</td></tr>
     {% else %}<tr><td colspan="3" class="empty">سؤالی ثبت نشده.</td></tr>{% endfor %}
   </table>
 </section>

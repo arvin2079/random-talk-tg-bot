@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
 from bot.db.models import Question, Quiz, QuizStatus, User
+from bot.handlers.quiz_create import preview_item
 from bot.keyboards.callbacks import HubCb, MyQuizCb
 from bot.keyboards.main import cancel_kb, with_home
 from bot.keyboards.quiz import (
@@ -15,6 +16,7 @@ from bot.keyboards.quiz import (
     k_kb,
     my_quizzes_kb,
     quiz_detail_kb,
+    set_correct_kb,
     share_kb,
 )
 from bot.repo import quizzes as quiz_repo
@@ -43,9 +45,7 @@ async def show_list(
 
 async def _detail_text(session: AsyncSession, quiz: Quiz) -> str:
     questions = await quiz_repo.get_questions(session, quiz.id)
-    rows = "\n".join(
-        S.PREVIEW_ITEM.format(i=fa(q.position), q=escape(q.text), a=escape(q.answer)) for q in questions
-    )
+    rows = "\n".join(preview_item(q.position, q.text, q.answer, q.choices) for q in questions)
     return S.QUIZ_DETAIL.format(
         id=fa(quiz.id),
         status=S.STATUS.get(quiz.status, quiz.status),
@@ -133,6 +133,13 @@ async def cb_quiz_action(
         if question is None or question.quiz_id != quiz.id:
             await cb.answer(S.NOT_FOUND, show_alert=True)
             return
+        if question.choices:  # multiple choice: tap the new correct option
+            await cb.answer()
+            await msg.edit_text(
+                S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text)),
+                reply_markup=set_correct_kb(quiz.id, question),
+            )
+            return
         await state.set_state(EditQuiz.answer)
         await state.update_data(quiz_id=quiz.id, question_id=question.id, prompt_id=msg.message_id)
         await cb.answer()
@@ -140,6 +147,21 @@ async def cb_quiz_action(
             S.ASK_NEW_ANSWER.format(i=fa(question.position), q=escape(question.text)),
             reply_markup=cancel_kb(MyQuizCb(action="view", quiz_id=quiz.id)),
         )
+        return
+
+    elif action == "setc":
+        question = await session.get(Question, callback_data.extra // 10)
+        idx = callback_data.extra % 10
+        if question is None or question.quiz_id != quiz.id or not question.choices:
+            await cb.answer(S.NOT_FOUND, show_alert=True)
+            return
+        if idx >= len(question.choices):
+            await cb.answer(S.NOT_FOUND, show_alert=True)
+            return
+        question.answer = question.choices[idx]
+        await cb.answer(S.ANSWER_UPDATED)
+        await session.flush()
+        await msg.edit_text(await _detail_text(session, quiz), reply_markup=quiz_detail_kb(quiz))
         return
 
     await cb.answer()

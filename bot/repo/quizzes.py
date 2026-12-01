@@ -30,8 +30,12 @@ async def count_live(session: AsyncSession, owner_id: int) -> int:
 
 
 async def create_quiz(
-    session: AsyncSession, owner_id: int, items: Sequence[tuple[str, str]], min_correct: int
+    session: AsyncSession,
+    owner_id: int,
+    items: Sequence[tuple[str, str] | tuple[str, str, list[str] | None]],
+    min_correct: int,
 ) -> Quiz:
+    """items: (question, answer) or (question, correct choice, choices) for multiple choice."""
     if not items or not 1 <= min_correct <= len(items):
         raise ValueError("invalid quiz")
     quiz = Quiz(
@@ -43,8 +47,12 @@ async def create_quiz(
     )
     session.add(quiz)
     await session.flush()
-    for pos, (text, answer) in enumerate(items, start=1):
-        session.add(Question(quiz_id=quiz.id, position=pos, text=text, answer=answer))
+    for pos, item in enumerate(items, start=1):
+        text, answer = item[0], item[1]
+        choices = list(item[2]) if len(item) > 2 and item[2] else None
+        if choices is not None and answer not in choices:
+            raise ValueError("correct choice must be one of the choices")
+        session.add(Question(quiz_id=quiz.id, position=pos, text=text, answer=answer, choices=choices))
     await session.flush()
     return quiz
 
