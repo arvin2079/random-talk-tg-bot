@@ -992,3 +992,27 @@ async def test_banner_and_prize_with_audit_trail(sim: Sim) -> None:
     out = await sim.send(PLAYER, f"/start q_{code}")
     card = next(c for c in out if isinstance(c, SendPhoto))
     assert "جایزه دارد" not in (card.caption or "")
+
+
+async def test_profile_can_change_sex(sim: Sim) -> None:
+    from bot.keyboards.callbacks import ProfileCb
+
+    await make_player(sim)  # male
+    out = await sim.press(PLAYER, ProfileCb(action="sex").pack())
+    assert "✅ " + S.BTN_MALE in [t for t, _, _ in buttons(out)]
+    out = await sim.press(PLAYER, ProfileCb(action="setsex", value="female").pack())
+    assert "پروفایل تو" in texts(out)
+    await sim.press(PLAYER, ProfileCb(action="setsex", value="robot").pack())  # forged value ignored
+    async with sim.sm() as s:
+        u = await s.get(User, PLAYER)
+        assert u is not None and u.sex == "female"
+
+
+async def test_descriptive_answer_step_explains_ai_checking(sim: Sim) -> None:
+    from bot.keyboards.callbacks import CreateCb
+
+    await make_player(sim)
+    await sim.send(PLAYER, S.BTN_CREATE)
+    await sim.press(PLAYER, CreateCb(action="notitle").pack())
+    out = texts(await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟"))
+    assert "هوش مصنوعی" in out and "مثال" in out and "قیمه هم قبول است" in out

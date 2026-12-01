@@ -123,12 +123,13 @@ def profile_kb() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text=S.BTN_EDIT_BIO, callback_data=ProfileCb(action="bio"))
     b.button(text=S.BTN_EDIT_NAME, callback_data=ProfileCb(action="name"))
+    b.button(text=S.BTN_EDIT_SEX, callback_data=ProfileCb(action="sex"))
     b.button(text=S.BTN_EDIT_PROVINCE, callback_data=ProfileCb(action="prov"))
     b.button(text=S.BTN_EDIT_PREF, callback_data=ProfileCb(action="pref"))
     b.button(text=S.BTN_EDIT_SEE_PROVINCES, callback_data=ProfileCb(action="seeprov"))
     b.button(text=S.BTN_DELETE_ACCOUNT, callback_data=ProfileCb(action="delete"))
     b.button(text=S.BTN_BACK, callback_data=HubCb(action="home"))
-    b.adjust(2, 2, 2, 1)
+    b.adjust(2, 2, 2, 1, 1)
     return b.as_markup()
 
 
@@ -163,4 +164,16 @@ def province_kb(
             tail.button(text=text, callback_data=cb)
         tail.adjust(len(extra))
         b.attach(tail)
+    return b.as_markup()
+
+
+def profile_sex_kb(current: str | None) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for value, text in (("male", S.BTN_MALE), ("female", S.BTN_FEMALE)):
+        b.button(
+            text=("✅ " if value == current else "") + text,
+            callback_data=ProfileCb(action="setsex", value=value),
+        )
+    b.button(text=S.BTN_BACK, callback_data=ProfileCb(action="back"))
+    b.adjust(2, 1)
     return b.as_markup()

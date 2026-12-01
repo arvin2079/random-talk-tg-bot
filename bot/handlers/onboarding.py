@@ -71,7 +71,7 @@ async def on_sex(
     if callback_data.value not in Sex.ALL:
         await cb.answer()
         return
-    if user.sex is None:  # set once; only admins can change it later
+    if user.sex is None:  # a returning user keeps theirs; it can be changed from the profile
         user.sex = callback_data.value
     await state.set_state(Onboarding.province)
     await cb.answer()

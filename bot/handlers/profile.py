@@ -1,3 +1,5 @@
+import logging
+
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -7,7 +9,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import NAME_MAX_LEN, SeePref, User
+from bot.db.models import NAME_MAX_LEN, SeePref, Sex, User
 from bot.handlers.menu import profile_text, provinces_label
 from bot.keyboards.callbacks import ProfileCb
 from bot.keyboards.main import (
@@ -17,6 +19,7 @@ from bot.keyboards.main import (
     pref_kb,
     profile_incomplete,
     profile_kb,
+    profile_sex_kb,
     province_kb,
     skip_kb,
 )
@@ -29,6 +32,7 @@ from bot.services.text import validate_name, validate_text
 from bot.states import ProfileEdit
 from bot.views import fa, text_error
 
+log = logging.getLogger(__name__)
 router = Router(name="profile")
 
 
@@ -141,6 +145,31 @@ async def cb_name_skip(cb: CallbackQuery, state: FSMContext) -> None:
     await cb.answer()
     if isinstance(cb.message, Message):
         await cb.message.edit_reply_markup(reply_markup=None)
+
+
+@router.callback_query(ProfileCb.filter(F.action == "sex"))
+async def cb_sex(cb: CallbackQuery, user: User) -> None:
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await cb.message.edit_text(S.ASK_SEX_EDIT, reply_markup=profile_sex_kb(user.sex))
+
+
+@router.callback_query(ProfileCb.filter(F.action == "setsex"))
+async def cb_set_sex(
+    cb: CallbackQuery,
+    callback_data: ProfileCb,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+) -> None:
+    if callback_data.value in Sex.ALL and callback_data.value != user.sex:
+        log.info("user %s changed sex %s -> %s", user.id, user.sex, callback_data.value)  # audit trail
+        user.sex = callback_data.value
+        await session.flush()
+    await cb.answer(S.SEX_UPDATED)
+    if isinstance(cb.message, Message):
+        await cb.message.edit_text(await profile_text(user, session, rs, limits), reply_markup=profile_kb())
 
 
 @router.callback_query(ProfileCb.filter(F.action == "pref"))
