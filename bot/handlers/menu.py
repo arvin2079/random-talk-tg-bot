@@ -220,7 +220,7 @@ async def show_section(
     else:  # invite
         text = S.INVITE.format(
             cap=fa(await rs.get_int("referral_bonus_cap")),
-            refs=fa(await count_referrals(session, user.id)),
+            refs=fa(await count_referrals(session, user.id, user.data_since)),
         )
         markup = with_home(None, extra=[(S.BTN_INVITE_SEND, HubCb(action="invsend"))])
     if edit:
@@ -368,7 +368,7 @@ async def profile_text(user: User, session: AsyncSession, rs: RuntimeSettings, l
         name=escape(user.display_name) if user.display_name else S.NO_NAME,
         left=fa(max(limit - used, 0)),
         limit=fa(limit),
-        refs=fa(await count_referrals(session, user.id)),
+        refs=fa(await count_referrals(session, user.id, user.data_since)),
     )
 
 

@@ -136,8 +136,9 @@ async def test_connection_and_account_deletion(session: AsyncSession) -> None:
     session.expire_all()
     owner = await session.get(User, 2, populate_existing=True)
     # Soft: the row and data stay in the DB …
-    assert owner is not None and owner.bio == "bio" and owner.deleted_at is not None
-    assert owner.onboarded_at is None and owner.sex == "female"
+    assert owner is not None and owner.deleted_at is not None
+    assert owner.bio is None and owner.past_profiles and owner.past_profiles[-1]["bio"] == "bio"
+    assert owner.onboarded_at is None and owner.sex is None  # asked again on the next signup
     assert len(await quiz_repo.get_questions(session, qid)) == 2
     assert (await session.execute(select(func.count()).select_from(Attempt))).scalar_one() == 1
     # … but for users everything is gone.

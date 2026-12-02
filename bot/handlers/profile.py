@@ -26,7 +26,7 @@ from bot.keyboards.main import (
 from bot.provinces import PROVINCES, clean_selection
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import delete_account
-from bot.services import panel
+from bot.services import feed_history, panel
 from bot.services.limits import Limits
 from bot.services.text import telegram_name, validate_name
 from bot.states import ProfileEdit
@@ -219,9 +219,14 @@ async def cb_delete(cb: CallbackQuery) -> None:
 
 
 @router.callback_query(ProfileCb.filter(F.action == "delok"))
-async def cb_delete_ok(cb: CallbackQuery, state: FSMContext, user: User, session: AsyncSession) -> None:
+async def cb_delete_ok(
+    cb: CallbackQuery, state: FSMContext, user: User, session: AsyncSession, redis: Redis
+) -> None:
     await delete_account(session, user)
     await state.clear()
+    # Short-lived screen state goes too: a new signup starts with a new feed line and no old screen.
+    await panel.forget(redis, user.id)
+    await feed_history.reset(redis, user.id)
     await cb.answer()
     if isinstance(cb.message, Message):
         await cb.message.edit_text(S.ACCOUNT_DELETED)

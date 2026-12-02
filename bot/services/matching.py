@@ -20,11 +20,16 @@ from bot.db.models import Attempt, Block, Bookmark, Quiz, QuizStatus, SeePref, S
 from bot.provinces import clean_selection
 
 
-def _attempts_on_quiz(uid: int) -> Any:
+def _fresh(column: Any, since: datetime | None) -> list[Any]:
+    """After an account deletion the user starts fresh: their older rows don't count any more."""
+    return [column > since] if since is not None else []
+
+
+def _attempts_on_quiz(uid: int, since: datetime | None) -> Any:
     return (
         select(func.count())
         .select_from(Attempt)
-        .where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id)
+        .where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id, *_fresh(Attempt.created_at, since))
         .scalar_subquery()
     )
 
@@ -55,6 +60,8 @@ def eligibility_conditions(
     random_feed=False (start, retry, history, saved, share link): attempts left, no sex filter.
     """
     uid = user.id
+    since = user.data_since  # set when the account was deleted: older attempts/skips don't count
+    mine = and_(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id, *_fresh(Attempt.created_at, since))
     conds: list[Any] = [
         Quiz.status == QuizStatus.ACTIVE,
         Quiz.owner_id != uid,
@@ -67,7 +74,7 @@ def eligibility_conditions(
         or_(
             Quiz.max_takers.is_(None),
             Quiz.takers_count < Quiz.max_takers,
-            exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id),
+            exists().where(mine),
         ),
         # Blocked in either direction.
         ~exists().where(
@@ -82,7 +89,7 @@ def eligibility_conditions(
         # quizzes), unless the user removed that connection. Opened directly (link, history, saved),
         # their quizzes can still be taken: the card says they're already connected.
         conds.append(~connected_with(uid, Quiz.owner_id))
-        conds.append(~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id))
+        conds.append(~exists().where(mine))
         conds.append(
             ~exists().where(
                 Bookmark.user_id == uid, Bookmark.quiz_id == Quiz.id, Bookmark.removed_at.is_(None)
@@ -93,12 +100,14 @@ def eligibility_conditions(
         if provinces := clean_selection(user.see_provinces):  # empty = all provinces
             conds.append(User.province.in_(provinces))
         if skip_cooldown_days:
-            since = now - timedelta(days=skip_cooldown_days)
+            skipped_after = now - timedelta(days=skip_cooldown_days)
+            if since is not None:  # stored times may come back without a timezone (SQLite)
+                skipped_after = max(skipped_after, since if since.tzinfo else since.replace(tzinfo=UTC))
             conds.append(
-                ~exists().where(Skip.user_id == uid, Skip.quiz_id == Quiz.id, Skip.skipped_at > since)
+                ~exists().where(Skip.user_id == uid, Skip.quiz_id == Quiz.id, Skip.skipped_at > skipped_after)
             )
     else:
-        conds.append(_attempts_on_quiz(uid) < max_attempts)
+        conds.append(_attempts_on_quiz(uid, since) < max_attempts)
     return conds
 
 
@@ -128,7 +137,22 @@ async def get_eligible_quiz(
     return (row[0], row[1]) if row else None
 
 
-async def attempts_used(session: AsyncSession, user_id: int, quiz_id: int) -> int:
+async def attempts_used(session: AsyncSession, user: User, quiz_id: int) -> int:
+    """The user's tries on this quiz since they (last) signed up."""
+    stmt = (
+        select(func.count())
+        .select_from(Attempt)
+        .where(
+            Attempt.user_id == user.id,
+            Attempt.quiz_id == quiz_id,
+            *_fresh(Attempt.created_at, user.data_since),
+        )
+    )
+    return int((await session.execute(stmt)).scalar_one())
+
+
+async def attempts_ever(session: AsyncSession, user_id: int, quiz_id: int) -> int:
+    """All tries, including those before an account deletion (attempt numbers stay unique)."""
     stmt = (
         select(func.count())
         .select_from(Attempt)

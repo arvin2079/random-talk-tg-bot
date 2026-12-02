@@ -21,6 +21,10 @@ async def strip_buttons(bot: Bot, chat_id: int, message_id: int) -> None:
         await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None)
 
 
+async def forget(redis: Redis, user_id: int) -> None:
+    await redis.delete(_key(user_id))
+
+
 async def replace(redis: Redis, user_id: int, new: Message | None) -> None:
     """Record `new` as the live screen and strip the buttons of the previous one."""
     if new is None or new.bot is None:

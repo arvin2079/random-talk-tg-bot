@@ -40,6 +40,7 @@ from bot.services.assets import send as send_asset
 from bot.services.judge import Judge, JudgeItem, JudgeUnavailable
 from bot.services.limits import Limits
 from bot.services.matching import (
+    attempts_ever,
     attempts_used,
     bookmarked_quizzes,
     connected_with,
@@ -175,7 +176,7 @@ async def show_card(
     saved = bm is not None and bm.removed_at is None
     connected = await session.scalar(select(connected_with(user.id, owner.id)))
     prefix = S.ALREADY_CONNECTED_NOTE + "\n\n" if connected else ""  # allowed, but say so first
-    mine = await attempts_used(session, user.id, quiz.id)
+    mine = await attempts_used(session, user, quiz.id)
     text, banner = await build_card(session, quiz, owner, left, mine, max_att, prefix=prefix)
     await put_card(target, text, play_card_kb(quiz.id, saved=saved, source=source), banner, edit=edit)
     return True
@@ -217,7 +218,7 @@ async def _line_card(
         line.pos = idx
         quiz, owner = picked
         limit, used = await daily_limit(user, rs), await limits.used("attempt", user.id)
-        mine = await attempts_used(session, user.id, quiz.id)
+        mine = await attempts_used(session, user, quiz.id)
         text, banner = await build_card(session, quiz, owner, max(limit - used, 0), mine, max_att)
         return text, play_card_kb(quiz.id, source="r", has_prev=line.pos > 0), banner
     return None
@@ -573,7 +574,7 @@ async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_
     )
     if revoked:
         return S.SHARED_REASONS["revoked"]
-    used = await attempts_used(session, user.id, quiz.id)
+    used = await attempts_used(session, user, quiz.id)
     if used >= max_att:
         return S.SHARED_REASONS["no_attempts"].format(max=fa(max_att))
     if quiz.is_full and used == 0:
@@ -929,8 +930,9 @@ async def finish_attempt(
 
         correct = sum(verdicts)
         passed = correct >= quiz.min_correct
-        attempt_no = await attempts_used(session, user.id, quiz.id) + 1
-        if attempt_no == 1:
+        try_no = await attempts_used(session, user, quiz.id) + 1  # since the user's (last) signup
+        attempt_no = await attempts_ever(session, user.id, quiz.id) + 1  # unique per user+quiz forever
+        if try_no == 1:
             # Take one place (atomic: two people finishing at once can't both get the last one).
             taken = await session.execute(
                 update(Quiz)
@@ -966,7 +968,7 @@ async def finish_attempt(
             await state.clear()
             await status.edit_text(S.QUIZ_GONE, reply_markup=play_next_kb())
             return
-        tries_left = max_att - attempt_no
+        tries_left = max_att - try_no
         if passed or tries_left <= 0:
             await session.execute(
                 update(Bookmark)
@@ -986,7 +988,7 @@ async def finish_attempt(
         await session.refresh(user)
         await session.refresh(owner)
         await session.refresh(quiz)
-        if attempt_no == 1 and quiz.max_takers is not None and quiz.takers_count == quiz.max_takers:
+        if try_no == 1 and quiz.max_takers is not None and quiz.takers_count == quiz.max_takers:
             await _notify_full(bot, session, quiz, owner)
 
         n, k = fa(len(verdicts)), fa(quiz.min_correct)

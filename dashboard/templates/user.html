@@ -34,7 +34,18 @@
       <dt>دعوت‌شده توسط</dt><dd>{{ user_chip(referrer, True) if referrer else '—' }}</dd>
       <dt>گزارش‌های باز</dt><dd>{% for r, n in reports.items() %}<span class="badge red">{{ REASONS.get(r, r) }}: {{ n|fa }}</span> {% else %}—{% endfor %}</dd>
       <dt>پیام برای دیگران <small class="muted">(قدیمی؛ دیگر نشان داده نمی‌شود)</small></dt><dd class="pre">{{ u.bio or '—' }}</dd>
+      {% if u.data_since %}<dt>شروع دوباره از</dt><dd>{{ u.data_since|jdt }} <small class="muted">(حسابش را حذف کرده و از نو شروع کرده)</small></dd>{% endif %}
     </dl>
+    {% if u.past_profiles %}
+    <h3 class="sub">🗂 پروفایل‌های قبلی (قبل از هر حذف حساب)</h3>
+    <div class="table-wrap flat"><table class="table compact">
+      <thead><tr><th>حذف در</th><th>جنسیت</th><th>استان</th><th>نام</th><th>پیام</th></tr></thead>
+      <tbody>{% for p in u.past_profiles|reverse %}
+      <tr><td class="nowrap">{{ p.deleted_at[:16].replace('T', ' ') }}</td><td>{{ SEX.get(p.sex or '', '—') }}</td>
+        <td>{{ PROVINCES.get(p.province or '', '—') }}</td><td>{{ p.display_name or '—' }}</td><td class="pre">{{ p.bio or '—' }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% endif %}
   </section>
   <section class="card">
     <div class="card-head"><h2>اقدامات</h2></div>

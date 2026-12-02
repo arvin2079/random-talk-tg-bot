@@ -395,11 +395,14 @@ async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> N
         assert (await s.execute(select(func.count()).select_from(Attempt))).scalar_one() == 1
         assert (await s.execute(select(func.count()).select_from(Question))).scalar_one() == 2
         owner = await s.get(User, OWNER)
-        assert owner is not None and owner.bio == "عاشق کتاب و کوه" and owner.deleted_at is not None
+        assert owner is not None and owner.deleted_at is not None
+        # The live profile is reset; the old one is kept for the record.
+        assert owner.sex is None and owner.past_profiles and owner.past_profiles[-1]["sex"] == "female"
 
     # Signing up again starts fresh: no old quizzes, no old connections.
     out = texts(await sim.send(OWNER, "/start"))
-    assert "جنسیتت" not in out and "استان" in out  # sex stays locked → province (optional) → name
+    assert "جنسیتت" in out  # everything is asked again, from the first step
+    await sim.press(OWNER, OnboardCb(action="sex", value="male").pack())
     assert "اسمی" in texts(await sim.press(OWNER, OnboardCb(action="prov", value="skip").pack()))
     assert S.ONBOARD_DONE in texts(await sim.press(OWNER, OnboardCb(action="name", value="skip").pack()))
     assert S.MINE_EMPTY in texts(await sim.send(OWNER, S.BTN_MINE))
@@ -1245,3 +1248,65 @@ async def test_voice_and_round_video_prizes(sim: Sim) -> None:
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
     assert any(isinstance(c, SendVoice) and c.voice == "VOICE1" for c in out)
     assert any(isinstance(c, SendVideoNote) and c.video_note == "ROUND1" for c in out)
+
+
+async def test_deleted_account_starts_fully_fresh(sim: Sim) -> None:
+    """After deleting the account and signing up again nothing from before shows up — although
+    every row is still in the DB (soft deletion, audit)."""
+    from sqlalchemy import func, select
+
+    from bot.db.models import Attempt, Bookmark, Quiz, Skip
+    from bot.keyboards.callbacks import ProfileCb
+
+    quiz_a, code_a = await make_owner_quiz(sim)
+    await make_player(sim, NEWBIE)
+    async with sim.sm() as s, s.begin():
+        quiz_b = (await quiz_repo.create_quiz(s, NEWBIE, [("رنگ آسمان؟", "آبی")], 1)).id
+    await make_player(sim)
+    # Use the account: all tries on quiz A used up, quiz B skipped and saved, an own quiz, a name.
+    for _ in range(2):
+        await sim.send(PLAYER, f"/start q_{code_a}")
+        await answer_quiz(sim, PLAYER, quiz_a, ["شیراز", "قرمز"])
+    assert "همهٔ فرصت‌هایت" in texts(await sim.send(PLAYER, f"/start q_{code_a}"))
+    async with sim.sm() as s, s.begin():
+        s.add(Skip(user_id=PLAYER, quiz_id=quiz_b))
+        s.add(Bookmark(user_id=PLAYER, quiz_id=quiz_b))
+        await quiz_repo.create_quiz(s, PLAYER, [("غذای محبوبم؟", "قرمه‌سبزی")], 1)
+    await sim.press(PLAYER, ProfileCb(action="name").pack())
+    await sim.send(PLAYER, "علی")
+
+    # Delete, then sign up again: every step is asked from scratch.
+    await sim.press(PLAYER, ProfileCb(action="delok").pack())
+    assert "جنسیتت" in texts(await sim.send(PLAYER, "/start"))
+    await sim.press(PLAYER, OnboardCb(action="sex", value="female").pack())
+    await sim.press(PLAYER, OnboardCb(action="prov", value="skip").pack())
+    assert S.ONBOARD_DONE in texts(await sim.press(PLAYER, OnboardCb(action="name", value="skip").pack()))
+
+    # Nothing from before: lists empty, profile fresh, old tries/skips don't count.
+    assert S.MINE_EMPTY in texts(await sim.send(PLAYER, S.BTN_MINE))
+    assert S.UNLOCKS_EMPTY in texts(await sim.send(PLAYER, S.BTN_UNLOCKS))
+    assert S.BOOKMARKS_EMPTY in texts(await sim.send(PLAYER, S.BTN_BOOKMARKS))
+    assert S.HISTORY_EMPTY in texts(await sim.send(PLAYER, S.BTN_HISTORY))
+    profile = texts(await sim.send(PLAYER, S.BTN_PROFILE))
+    assert "علی" not in profile and S.NO_NAME in profile and "👩" in profile
+    out = await sim.send(PLAYER, f"/start q_{code_a}")
+    assert "۰ از ۲ استفاده شده" in texts(out) and start_cb(quiz_a) in [cb for _, cb, _ in buttons(out)]
+    dealt = set()
+    for _ in range(2):  # both quizzes come up in the feed again (old attempts and skip forgotten)
+        out = await sim.send(PLAYER, S.BTN_PLAY)
+        dealt |= {q for q in (quiz_a, quiz_b) if start_cb(q) in [cb for _, cb, _ in buttons(out)]}
+        await sim.press(PLAYER, PlayCb(action="skip", quiz_id=next(iter(dealt))).pack())
+    assert dealt == {quiz_a, quiz_b}
+    # A fresh try works (attempt numbers stay unique in the DB).
+    out = await answer_quiz(sim, PLAYER, quiz_a, ["تهران", "آبی"])
+    assert "قبول شدی" in texts(out)
+
+    # …while everything is still in the DB, the old profile included.
+    async with sim.sm() as s:
+        assert (await s.execute(select(func.count()).select_from(Attempt))).scalar_one() == 3
+        assert (
+            await s.execute(select(func.count()).select_from(Quiz).where(Quiz.owner_id == PLAYER))
+        ).scalar_one() == 1
+        u = await s.get(User, PLAYER)
+        assert u is not None and u.past_profiles and u.past_profiles[-1]["display_name"] == "علی"
+        assert u.past_profiles[-1]["sex"] == "male"

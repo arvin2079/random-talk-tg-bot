@@ -24,7 +24,7 @@ async def count_live(session: AsyncSession, owner_id: int) -> int:
     stmt = (
         select(func.count())
         .select_from(Quiz)
-        .where(Quiz.owner_id == owner_id, Quiz.status != QuizStatus.DELETED)
+        .where(Quiz.owner_id == owner_id, Quiz.status != QuizStatus.DELETED, Quiz.deleted_at.is_(None))
     )
     return int((await session.execute(stmt)).scalar_one())
 
@@ -60,7 +60,7 @@ async def create_quiz(
 async def list_owned(session: AsyncSession, owner_id: int) -> list[Quiz]:
     stmt = (
         select(Quiz)
-        .where(Quiz.owner_id == owner_id, Quiz.status != QuizStatus.DELETED)
+        .where(Quiz.owner_id == owner_id, Quiz.status != QuizStatus.DELETED, Quiz.deleted_at.is_(None))
         .order_by(Quiz.id.desc())
     )
     return list((await session.execute(stmt)).scalars().all())
@@ -69,7 +69,10 @@ async def list_owned(session: AsyncSession, owner_id: int) -> list[Quiz]:
 async def get_owned(session: AsyncSession, quiz_id: int, owner_id: int) -> Quiz | None:
     """Ownership check: returns None unless the quiz belongs to owner_id and isn't deleted."""
     stmt = select(Quiz).where(
-        Quiz.id == quiz_id, Quiz.owner_id == owner_id, Quiz.status != QuizStatus.DELETED
+        Quiz.id == quiz_id,
+        Quiz.owner_id == owner_id,
+        Quiz.status != QuizStatus.DELETED,
+        Quiz.deleted_at.is_(None),
     )
     return (await session.execute(stmt)).scalar_one_or_none()
 

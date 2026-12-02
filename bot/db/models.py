@@ -78,6 +78,8 @@ class User(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set when an account is deleted: the user's own lists only show things created after this.
     data_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Audit: the profile as it was at each account deletion (the live fields are reset to start fresh).
+    past_profiles: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
