@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import AssetKind, Quiz, QuizAsset
 
-FILE_MEDIA = ("photo", "document", "video", "audio", "voice", "animation")
+FILE_MEDIA = ("photo", "document", "video", "audio", "voice", "video_note", "animation")
 
 
 async def current(session: AsyncSession, quiz_id: int, kind: str) -> QuizAsset | None:
@@ -76,7 +76,7 @@ def from_message(message: Message, *, kind: str, text_max: int) -> QuizAsset | N
                          size=p.file_size, text=caption)  # fmt: skip
     if kind == AssetKind.BANNER:
         return None
-    for media in ("document", "video", "audio", "voice", "animation"):
+    for media in ("document", "video", "audio", "voice", "video_note", "animation"):
         obj = getattr(message, media, None)
         if obj is not None:
             return QuizAsset(

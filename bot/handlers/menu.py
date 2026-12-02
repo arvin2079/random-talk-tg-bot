@@ -40,7 +40,7 @@ from bot.repo.settings import RuntimeSettings
 from bot.repo.users import count_referrals
 from bot.services import panel
 from bot.services.limits import Limits
-from bot.views import contact, fa, short
+from bot.views import contact, fa
 
 router = Router(name="menu")
 
@@ -291,7 +291,6 @@ async def show_unlocks(
                     n=fa(len(numbered)),
                     sex=S.SEX_ICON.get(u.sex or "", ""),
                     contact=contact(u),
-                    bio=short(u.bio),
                 )
             )
         return "\n".join(out)
@@ -370,7 +369,6 @@ async def profile_text(user: User, session: AsyncSession, rs: RuntimeSettings, l
         left=fa(max(limit - used, 0)),
         limit=fa(limit),
         refs=fa(await count_referrals(session, user.id)),
-        bio=escape(user.bio or "—"),
     )
 
 

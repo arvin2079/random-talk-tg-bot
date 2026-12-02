@@ -14,7 +14,7 @@ from bot.repo import quizzes as quiz_repo
 from bot.services.assets import archive as archive_asset
 from bot.services.normalize import _DIGIT_MAP
 from bot.services.text import validate_text
-from bot.views import fa, quiz_title, rewards_text, short, text_error
+from bot.views import fa, prize_kind, prize_kinds, quiz_title, rewards_text, short, text_error
 
 PRIZE_TEXT_MAX = 1000
 
@@ -32,7 +32,7 @@ def prize_items(prizes: list[QuizAsset]) -> str:
         lines.append(
             S.PRIZE_ITEM.format(
                 i=fa(i),
-                kind=S.ASSET_STATE.get(a.media, a.media),
+                kind=prize_kind(a.media, a.text),
                 detail=f" — <i>{escape(short_raw(detail, 60))}</i>" if detail else "",
             )
         )
@@ -98,7 +98,9 @@ async def quiz_view(session: AsyncSession, quiz: Quiz, note: str = "") -> View:
         n=fa(len(questions)),
         attempts=fa(quiz.attempts_count),
         passes=fa(quiz.passes_count),
-        rewards=rewards_text(quiz.share_contact, await prize_count(session, quiz)) or S.ED_REWARD_NONE,
+        message=short(quiz.message, 60) if quiz.message else S.ED_MESSAGE_NONE,
+        rewards=rewards_text(quiz.share_contact, prize_kinds(await asset_repo.prizes(session, quiz.id)))
+        or S.ED_REWARD_NONE,
         capacity=capacity_text(quiz),
         questions="\n".join(lines) if lines else S.ED_NO_QUESTIONS,
     )

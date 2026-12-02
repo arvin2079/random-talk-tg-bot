@@ -31,6 +31,12 @@ router = Router(name="inline")
 MAX_RESULTS = 20
 
 
+def _inline_message(text: str | None, limit: int | None = None) -> str:
+    if not text:
+        return ""
+    return S.INLINE_MESSAGE.format(text=short(text, limit) if limit else escape(text))
+
+
 def _article(
     result_id: str, title: str, description: str, text: str, button: str, link: str
 ) -> InlineQueryResultArticle:
@@ -64,7 +70,7 @@ async def on_inline_query(query: InlineQuery, session: AsyncSession, bot: Bot) -
             banner = await asset_repo.current(session, quiz.id, AssetKind.BANNER)
             if banner is not None and banner.file_id:
                 caption = S.INLINE_QUIZ_MSG.format(
-                    title=quiz_title(quiz), bio=short(user.bio or "—", 400), n=n, k=k, link=link
+                    title=quiz_title(quiz), message=_inline_message(quiz.message, 400), n=n, k=k, link=link
                 )
                 results.append(
                     InlineQueryResultCachedPhoto(
@@ -88,7 +94,7 @@ async def on_inline_query(query: InlineQuery, session: AsyncSession, bot: Bot) -
                     S.INLINE_QUIZ_TITLE.format(title=quiz.title or S.UNTITLED.format(id=fa(quiz.id)), n=n),
                     S.INLINE_QUIZ_DESC.format(k=k),
                     S.INLINE_QUIZ_MSG.format(
-                        title=quiz_title(quiz), bio=escape(user.bio or "—"), n=n, k=k, link=link
+                        title=quiz_title(quiz), message=_inline_message(quiz.message), n=n, k=k, link=link
                     ),
                     S.BTN_INLINE_SOLVE,
                     link,

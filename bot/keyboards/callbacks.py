@@ -20,7 +20,7 @@ class CreateCb(CallbackData, prefix="qc"):
 class EdCb(CallbackData, prefix="ed"):
     """Quiz editor (drafts and published quizzes). Ownership is re-checked for every action."""
 
-    # quiz: show | title | k | setk | addq | publish | pause | resume | share | del | delok
+    # quiz: show | title | msg | msgdel | k | setk | addq | publish | pause | resume | share | del | delok
     # rewards: contact (toggle anonymous) | cap (capacity screen) | setcap (o: 0 = unlimited)
     # banner / prize: asset (o: 0 banner, 1 prize) | aset | aview | adel (prize items: q = asset id)
     # question: qshow | qtext | qans | tomc | totext | up | down | qdel | qdelok | oadd
@@ -55,7 +55,7 @@ class PeerCb(CallbackData, prefix="pr"):
 
 
 class ProfileCb(CallbackData, prefix="pf"):
-    action: str  # bio | name | nameskip | nametg | sex | setsex | pref | setpref | prov | setprov | cprov | seeprov | delete | delok | back
+    action: str  # name | nameskip | nametg | sex | setsex | pref | setpref | prov | setprov | cprov | seeprov | delete | delok | back
     value: str = ""
 
 

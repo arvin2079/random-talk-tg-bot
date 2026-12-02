@@ -190,6 +190,7 @@ async def make_owner_quiz(sim: Sim) -> tuple[int, str]:
         quiz = await quiz_repo.create_quiz(
             s, OWNER, [("پایتخت ایران؟", "تهران"), ("رنگ مورد علاقه‌ام؟", "آبی")], 2
         )
+        quiz.message = "عاشق کتاب و کوه"  # the card's own message
         return quiz.id, quiz.share_code or ""
 
 
@@ -197,6 +198,7 @@ async def default_rewards(sim: Sim, uid: int = PLAYER) -> list[TelegramMethod[An
     """Creation steps after the name, with the defaults: show my ID, no extra prize, unlimited."""
     from bot.keyboards.callbacks import CreateCb
 
+    await sim.press(uid, CreateCb(action="nomsg").pack())
     await sim.press(uid, CreateCb(action="contact", value=1).pack())
     await sim.press(uid, CreateCb(action="prizedone").pack())
     return await sim.press(uid, CreateCb(action="cap", value=0).pack())
@@ -245,9 +247,8 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
     calls = await sim.press(NEWBIE, OnboardCb(action="prov", value="thr").pack())
     assert "اسمی" in texts(calls)  # step 3: optional name
     assert any(cb == OnboardCb(action="name", value="skip").pack() for _, cb, _ in buttons(calls))
-    assert "پیام برای دیگران" in texts(await sim.send(NEWBIE, "  علی\nرضا  "))  # step 4: message
-
-    calls = await sim.send(NEWBIE, "برنامه‌نویسم و عاشق سفر")
+    assert "شرایط را می‌پذیری" in texts(calls)  # the last step carries the terms
+    calls = await sim.send(NEWBIE, "  علی\nرضا  ")  # sending the name finishes signup
     out = texts(calls)
     assert S.ONBOARD_DONE in out
     # The quiz from the link shows up right after signup, ready to start.
@@ -313,9 +314,9 @@ async def test_pass_shows_counts_contact_and_notifies_owner(sim: Sim) -> None:
     out = texts(calls)
     assert "قبول شدی" in out and "از ۲ سؤال، به ۲ سؤال درست جواب دادی" in out
     assert "حداقل ۲ جواب درست لازم بود" in out
-    assert "@the_owner" in out and "عاشق کتاب و کوه" in out
+    assert "@the_owner" in out
     owner_msgs = texts(sent_to(calls, OWNER))
-    assert "@user300" in owner_msgs and "برنامه‌نویس" in owner_msgs
+    assert "@user300" in owner_msgs
     # After passing, the link still opens the quiz, saying they're already connected.
     out = await sim.send(PLAYER, f"/start q_{code}")
     assert "قبلاً با سازندهٔ این کوییز آشنا شده‌ای" in texts(out)
@@ -339,10 +340,9 @@ async def test_link_pasted_during_signup_opens_after_signup(sim: Sim) -> None:
     await sim.send(NEWBIE, "/start")
     await sim.press(NEWBIE, OnboardCb(action="sex", value="female").pack())
     await sim.press(NEWBIE, OnboardCb(action="prov", value="skip").pack())  # province is optional
-    await sim.press(NEWBIE, OnboardCb(action="name", value="skip").pack())  # so is the name
     out = texts(await sim.send(NEWBIE, f"https://t.me/{BOT_USERNAME}?start=q_{code}"))
     assert S.ONBOARD_FIRST in out  # can't play before finishing signup…
-    out = texts(await sim.send(NEWBIE, "طراح گرافیک و عاشق گربه‌ها"))
+    out = texts(await sim.press(NEWBIE, OnboardCb(action="name", value="skip").pack()))  # name is optional
     assert S.ONBOARD_DONE in out and "کوییز مرموز" in out  # …and it opens right after
 
 
@@ -399,10 +399,9 @@ async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> N
 
     # Signing up again starts fresh: no old quizzes, no old connections.
     out = texts(await sim.send(OWNER, "/start"))
-    assert "جنسیتت" not in out and "استان" in out  # sex stays locked → province (optional) → bio
+    assert "جنسیتت" not in out and "استان" in out  # sex stays locked → province (optional) → name
     assert "اسمی" in texts(await sim.press(OWNER, OnboardCb(action="prov", value="skip").pack()))
-    assert "پیام برای دیگران" in texts(await sim.press(OWNER, OnboardCb(action="name", value="skip").pack()))
-    await sim.send(OWNER, "دوباره برگشتم و آماده‌ام")
+    assert S.ONBOARD_DONE in texts(await sim.press(OWNER, OnboardCb(action="name", value="skip").pack()))
     assert S.MINE_EMPTY in texts(await sim.send(OWNER, S.BTN_MINE))
     assert S.UNLOCKS_EMPTY in texts(await sim.send(OWNER, S.BTN_UNLOCKS))
     _ = UnlockCb  # imported for clarity of the callback prefix used above
@@ -418,7 +417,7 @@ async def test_create_quiz_shows_guide_then_creates(sim: Sim) -> None:
     out = texts(await sim.send(PLAYER, S.BTN_CREATE))
     assert "هوش مصنوعی" in out and "مثال" in out and "اسم" in out
     assert out.index("مثال") < out.index("اسم")  # guide comes first, then the quiz name
-    assert "آیدی تلگرامت" in texts(await sim.send(PLAYER, "چقدر منو می‌شناسی؟"))
+    assert "پیام کوییز" in texts(await sim.send(PLAYER, "چقدر منو می‌شناسی؟"))
     assert "سؤال ۱" in texts(await default_rewards(sim))
     await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
     out = await sim.send(PLAYER, "قرمه‌سبزی")
@@ -654,15 +653,16 @@ async def test_profile_text_edit_has_cancel_and_returns_to_profile(sim: Sim) -> 
     from bot.keyboards.callbacks import ProfileCb
 
     await make_player(sim)
-    out = await sim.press(PLAYER, ProfileCb(action="bio").pack())
+    out = await sim.press(PLAYER, ProfileCb(action="name").pack())
     assert ProfileCb(action="back").pack() in [cb for _, cb, _ in buttons(out)]  # «❌ انصراف»
     out = await sim.press(PLAYER, ProfileCb(action="back").pack())
     assert "پروفایل تو" in texts(out)
     assert "متوجه نشدم" in texts(await sim.send(PLAYER, "یک متن معمولی برای تست"))  # edit ended
     # A real edit: confirmation + the refreshed profile in one message.
-    await sim.press(PLAYER, ProfileCb(action="bio").pack())
-    out = texts(await sim.send(PLAYER, "عاشق کوه و کتاب و قهوه"))
-    assert S.BIO_UPDATED in out and "عاشق کوه و کتاب و قهوه" in out and "پروفایل تو" in out
+    await sim.press(PLAYER, ProfileCb(action="name").pack())
+    out = texts(await sim.send(PLAYER, "سارا"))
+    assert S.NAME_UPDATED in out and "سارا" in out and "پروفایل تو" in out
+    assert "پیام تو برای دیگران" not in out  # the per-user message is gone (each quiz has its own)
 
 
 async def test_create_multiple_choice_question(sim: Sim) -> None:
@@ -985,7 +985,9 @@ async def test_banner_and_prize_with_audit_trail(sim: Sim) -> None:
     await make_player(sim)
     out = await sim.send(PLAYER, f"/start q_{code}")
     card = next(c for c in out if isinstance(c, SendPhoto))
-    assert card.photo == "BANNER1" and "آیدی تلگرام سازنده + ۲ جایزهٔ ویژه" in (card.caption or "")
+    # The card says what kind of prizes there are, before starting.
+    assert card.photo == "BANNER1"
+    assert "آیدی تلگرام سازنده + جایزه از سازنده: 🔗 لینک، 📄 فایل" in (card.caption or "")
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
     assert S.PRIZE_INTRO in texts(out) and "https://example.com/gift" in texts(out)
     sent = next(c for c in out if isinstance(c, SendDocument))
@@ -1017,6 +1019,7 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     await make_player(sim, OWNER)
     await sim.send(OWNER, S.BTN_CREATE)
     await sim.press(OWNER, CreateCb(action="notitle").pack())
+    await sim.send(OWNER, "فقط برای سینمایی‌ها 🎬")  # the card's message
     out = await sim.press(OWNER, CreateCb(action="contact", value=0).pack())  # anonymous
     assert "ناشناس" in texts(out)
     assert CreateCb(action="prizedone").pack() not in [cb for _, cb, _ in buttons(out)]  # a prize is required
@@ -1047,6 +1050,7 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     await make_player(sim)
     out = await sim.send(PLAYER, f"/start q_{code}")
     assert "ناشناس" in texts(out) and "فقط ۱ نفر دیگر" in texts(out)
+    assert "جایزه از سازنده: 📝 متن، 📄 فایل" in texts(out)
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران"])
     to_player = texts(sent_to(out, PLAYER))
     assert S.PASS_NO_CONTACT in to_player and "GAP50" in to_player and "the_owner" not in to_player
@@ -1141,7 +1145,7 @@ async def test_name_step_offers_telegram_name(sim: Sim) -> None:
     out = await sim.press(NEWBIE, OnboardCb(action="prov", value="skip").pack())
     assert S.BTN_USE_TG_NAME.format(name=f"user{NEWBIE}") in [t for t, _, _ in buttons(out)]
     out = await sim.press(NEWBIE, OnboardCb(action="name", value="tg").pack())
-    assert "پیام برای دیگران" in texts(out)  # moved on to the next step
+    assert S.ONBOARD_DONE in texts(out)  # the name was the last step
     async with sim.sm() as s:
         u = await s.get(User, NEWBIE)
         assert u is not None and u.display_name == f"user{NEWBIE}"
@@ -1193,3 +1197,51 @@ async def test_create_can_fix_typos_in_question_answer_and_options(sim: Sim) -> 
             ("فصل محبوبم؟", "زمستان", ["پاییز", "زمستان"]),
         ]
         assert all(q.deleted_at is None for q in qs)
+
+
+async def test_each_quiz_has_its_own_optional_message(sim: Sim) -> None:
+    from sqlalchemy import select
+
+    from bot.db.models import Quiz
+    from bot.keyboards.callbacks import CreateCb, EdCb
+
+    await make_player(sim, OWNER)
+    await sim.send(OWNER, S.BTN_CREATE)
+    await sim.press(OWNER, CreateCb(action="notitle").pack())
+    assert "لینک" in texts(await sim.send(OWNER, "ببین https://x.com"))  # no links in the message
+    out = await sim.send(OWNER, "فقط فیلم‌بازها؛ سؤال‌ها دربارهٔ نولان است")
+    assert "آیدی تلگرامت" in texts(out)  # → reward step
+    async with sim.sm() as s:
+        quiz = (await s.execute(select(Quiz))).scalar_one()
+        assert quiz.message == "فقط فیلم‌بازها؛ سؤال‌ها دربارهٔ نولان است"
+        quiz_id = quiz.id
+    # Editor: change it, then remove it.
+    await sim.press(OWNER, EdCb(action="msg", quiz=quiz_id).pack())
+    out = await sim.send(OWNER, "کوییز دوم من")
+    assert "کوییز دوم من" in texts(out)
+    await sim.press(OWNER, EdCb(action="msgdel", quiz=quiz_id).pack())
+    async with sim.sm() as s:
+        quiz = await s.get(Quiz, quiz_id)
+        assert quiz is not None and quiz.message is None
+
+
+async def test_voice_and_round_video_prizes(sim: Sim) -> None:
+    from aiogram.methods import SendVideoNote, SendVoice
+    from aiogram.types import VideoNote, Voice
+
+    from bot.keyboards.callbacks import EdCb
+
+    quiz_id, code = await make_owner_quiz(sim)
+    await sim.press(OWNER, EdCb(action="aset", quiz=quiz_id, o=1).pack())
+    await send_media(sim, OWNER, voice=Voice(file_id="VOICE1", file_unique_id="v1", duration=3))
+    await sim.press(OWNER, EdCb(action="aset", quiz=quiz_id, o=1).pack())
+    await send_media(
+        sim, OWNER, video_note=VideoNote(file_id="ROUND1", file_unique_id="r1", length=240, duration=5)
+    )
+    out = await sim.press(OWNER, EdCb(action="asset", quiz=quiz_id, o=1).pack())
+    assert "ویس" in texts(out) and "ویدیو پیام" in texts(out)
+    await make_player(sim)
+    await sim.send(PLAYER, f"/start q_{code}")
+    out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
+    assert any(isinstance(c, SendVoice) and c.voice == "VOICE1" for c in out)
+    assert any(isinstance(c, SendVideoNote) and c.video_note == "ROUND1" for c in out)

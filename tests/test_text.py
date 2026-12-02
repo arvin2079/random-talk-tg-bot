@@ -67,7 +67,7 @@ def test_validate_text_errors() -> None:
 
 
 def test_html_is_escaped_in_cards() -> None:
-    u = User(id=42, username=None, first_name="<b>x</b>", sex="male", bio="<script>&")
+    u = User(id=42, username=None, first_name="<b>x</b>", sex="male", display_name="<script>&")
     card = contact_card(u)
     assert "<script>" not in card and "&lt;script&gt;&amp;" in card
     assert "&lt;b&gt;x&lt;/b&gt;" in contact(u)

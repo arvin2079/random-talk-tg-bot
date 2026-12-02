@@ -1,5 +1,6 @@
 """Formatting helpers. Every piece of user-provided text is HTML-escaped here."""
 
+from collections.abc import Sequence
 from html import escape
 
 from bot import strings_fa as S
@@ -20,7 +21,6 @@ def contact_card(user: User) -> str:
         sex=S.SEX_ICON.get(user.sex or "", "❔"),
         name=S.CONTACT_NAME.format(name=escape(user.display_name)) if user.display_name else "",
         contact=contact(user),
-        bio=escape(user.bio or "—"),
     )
 
 
@@ -43,10 +43,26 @@ def quiz_title(quiz: object) -> str:
     return escape(title) if title else S.UNTITLED.format(id=fa(int(getattr(quiz, "id", 0))))
 
 
-def rewards_text(share_contact: bool, prizes: int) -> str:
-    """What a passer gets, e.g. «آیدی تلگرام سازنده + ۲ جایزهٔ ویژه»; "" if nothing."""
+def prize_kind(media: str, text: str | None = None) -> str:
+    """Label of one prize item, e.g. «🎙 ویس»; text items are told apart: «🔗 لینک» or «📝 متن»."""
+    if media == "text":
+        return S.PRIZE_KIND_LINK if text and ("http" in text or "t.me/" in text) else S.PRIZE_KIND_TEXT
+    return S.ASSET_STATE.get(media, media)
+
+
+def prize_kinds(prizes: Sequence[object]) -> list[str]:
+    """Labels of a quiz's prize items in order, repeats counted: [«📄 فایل ×۲», «🎙 ویس»]."""
+    counts: dict[str, int] = {}
+    for p in prizes:
+        label = prize_kind(str(getattr(p, "media", "")), getattr(p, "text", None))
+        counts[label] = counts.get(label, 0) + 1
+    return [f"{k} ×{fa(n)}" if n > 1 else k for k, n in counts.items()]
+
+
+def rewards_text(share_contact: bool, kinds: Sequence[str]) -> str:
+    """What a passer gets, e.g. «آیدی تلگرام سازنده + جایزه از سازنده: 🎙 ویس، 🔗 لینک»; "" if nothing."""
     items = [S.REWARD_CONTACT] if share_contact else []
-    if prizes:
-        items.append(S.REWARD_PRIZE.format(n=fa(prizes)))
+    if kinds:
+        items.append(S.REWARD_PRIZE.format(kinds=S.REWARD_KIND_SEP.join(kinds)))
     text = S.REWARD_JOIN.join(items)
     return f"{S.REWARD_ANON} — {text}" if text and not share_contact else text

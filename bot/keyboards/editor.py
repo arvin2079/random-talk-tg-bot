@@ -17,6 +17,7 @@ def quiz_kb(quiz: Quiz, questions: list[Question]) -> InlineKeyboardMarkup:
     rows = [5] * (len(questions) // 5) + ([len(questions) % 5] if len(questions) % 5 else [])
     b.button(text=S.BTN_ED_ADD_Q, callback_data=EdCb(action="addq", quiz=quiz.id))
     b.button(text=S.BTN_ED_TITLE, callback_data=EdCb(action="title", quiz=quiz.id))
+    b.button(text=S.BTN_ED_MESSAGE, callback_data=EdCb(action="msg", quiz=quiz.id))
     b.button(text=S.BTN_ED_K, callback_data=EdCb(action="k", quiz=quiz.id))
     b.button(text=S.BTN_ED_BANNER, callback_data=EdCb(action="asset", quiz=quiz.id, o=0))
     b.button(text=S.BTN_ED_PRIZE, callback_data=EdCb(action="asset", quiz=quiz.id, o=1))
@@ -25,7 +26,7 @@ def quiz_kb(quiz: Quiz, questions: list[Question]) -> InlineKeyboardMarkup:
         callback_data=EdCb(action="contact", quiz=quiz.id),
     )
     b.button(text=S.BTN_ED_CAPACITY, callback_data=EdCb(action="cap", quiz=quiz.id))
-    tail = [3, 2, 2]
+    tail = [2, 2, 2, 2]
     if quiz.status == QuizStatus.DRAFT:
         b.button(text=S.BTN_PUBLISH, callback_data=EdCb(action="publish", quiz=quiz.id))
         tail.append(1)
@@ -223,6 +224,23 @@ def create_capacity_kb() -> InlineKeyboardMarkup:
     b.button(text=S.BTN_BACK_STEP, callback_data=CreateCb(action="back", value=2))
     b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
     b.adjust(1, 4, 2)
+    return b.as_markup()
+
+
+def create_message_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_NO_MESSAGE, callback_data=CreateCb(action="nomsg"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def message_edit_kb(quiz: Quiz) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    if quiz.message:
+        b.button(text=S.BTN_MESSAGE_REMOVE, callback_data=EdCb(action="msgdel", quiz=quiz.id))
+    b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
+    b.adjust(1)
     return b.as_markup()
 
 

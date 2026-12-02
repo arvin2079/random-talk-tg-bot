@@ -133,7 +133,6 @@ def report_reasons_kb(user_id: int) -> InlineKeyboardMarkup:
 
 def profile_kb() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    b.button(text=S.BTN_EDIT_BIO, callback_data=ProfileCb(action="bio"))
     b.button(text=S.BTN_EDIT_NAME, callback_data=ProfileCb(action="name"))
     b.button(text=S.BTN_EDIT_SEX, callback_data=ProfileCb(action="sex"))
     b.button(text=S.BTN_EDIT_PROVINCE, callback_data=ProfileCb(action="prov"))
@@ -141,7 +140,7 @@ def profile_kb() -> InlineKeyboardMarkup:
     b.button(text=S.BTN_EDIT_SEE_PROVINCES, callback_data=ProfileCb(action="seeprov"))
     b.button(text=S.BTN_DELETE_ACCOUNT, callback_data=ProfileCb(action="delete"))
     b.button(text=S.BTN_BACK, callback_data=HubCb(action="home"))
-    b.adjust(2, 2, 2, 1, 1)
+    b.adjust(2, 2, 1, 1, 1)
     return b.as_markup()
 
 

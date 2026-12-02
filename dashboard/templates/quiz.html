@@ -9,7 +9,8 @@
   <section class="card">
     <div class="card-head"><h2>سازنده</h2>{% if owner %}{{ ban_button(owner, '/quizzes/' ~ quiz.id, csrf) }}{% endif %}</div>
     {{ user_chip(owner) }}
-    <p class="bio">{{ owner.bio if owner and owner.bio else '—' }}</p>
+    <h3 class="sub">💬 پیام کوییز (روی کارت)</h3>
+    <p class="bio">{{ quiz.message or '—' }}</p>
   </section>
   <section class="card">
     <div class="card-head"><h2>مشخصات</h2></div>

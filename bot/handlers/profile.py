@@ -28,7 +28,7 @@ from bot.repo.settings import RuntimeSettings
 from bot.repo.users import delete_account
 from bot.services import panel
 from bot.services.limits import Limits
-from bot.services.text import telegram_name, validate_name, validate_text
+from bot.services.text import telegram_name, validate_name
 from bot.states import ProfileEdit
 from bot.views import fa, text_error
 
@@ -65,34 +65,6 @@ async def _done_show_profile(
         f"{note}\n\n" + await profile_text(user, session, rs, limits), reply_markup=profile_kb()
     )
     await panel.replace(redis, user.id, sent)
-
-
-@router.callback_query(ProfileCb.filter(F.action == "bio"))
-async def cb_bio(cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings) -> None:
-    lo, hi = await rs.get_int("bio_min_len"), await rs.get_int("bio_max_len")
-    await _prompt_in_place(cb, state, ProfileEdit.bio, S.ASK_BIO_EDIT.format(min=fa(lo), max=fa(hi)))
-
-
-@router.message(ProfileEdit.bio)
-async def on_bio(
-    message: Message,
-    state: FSMContext,
-    user: User,
-    session: AsyncSession,
-    rs: RuntimeSettings,
-    limits: Limits,
-    redis: Redis,
-) -> None:
-    lo, hi = await rs.get_int("bio_min_len"), await rs.get_int("bio_max_len")
-    if not message.text:
-        await message.answer(S.SEND_TEXT_ONLY)
-        return
-    bio, err = validate_text(message.text, min_len=lo, max_len=hi, forbid_links=True)
-    if err:
-        await message.answer(text_error(err, min_len=lo, max_len=hi))
-        return
-    user.bio = bio
-    await _done_show_profile(message, state, user, session, rs, limits, redis, S.BIO_UPDATED)
 
 
 async def ask_name(target: Message, state: FSMContext, user: User, *, complete: bool = True) -> None:

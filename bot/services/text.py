@@ -1,4 +1,4 @@
-"""Sanitizing and validating user-supplied text (bios, questions, answers)."""
+"""Sanitizing and validating user-supplied text (names, quiz messages, questions, answers)."""
 
 import re
 from enum import StrEnum

@@ -26,6 +26,11 @@ async def send(bot: Bot, chat_id: int, asset: QuizAsset, **kw: Any) -> Message:
         return await bot.send_audio(chat_id, fid, caption=caption, **kw)
     if asset.media == "voice":
         return await bot.send_voice(chat_id, fid, caption=caption, **kw)
+    if asset.media == "video_note":  # round video message: no caption possible
+        sent = await bot.send_video_note(chat_id, fid, **kw)
+        if caption:
+            await bot.send_message(chat_id, caption)
+        return sent
     if asset.media == "animation":
         return await bot.send_animation(chat_id, fid, caption=caption, **kw)
     return await bot.send_message(chat_id, escape(asset.text or "—"), **kw)

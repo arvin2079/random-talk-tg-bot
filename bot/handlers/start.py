@@ -58,7 +58,7 @@ async def on_pasted_link(
     if payload.startswith("ref_"):
         await message.answer(S.PASTED_INVITE_LINK)
         return
-    if not user.is_onboarded:  # e.g. pasted during the bio step: open it right after signup
+    if not user.is_onboarded:  # e.g. pasted during signup: open it right after
         await remember_shared_quiz(redis, user.id, payload[2:])
         await message.answer(S.ONBOARD_FIRST)
         return

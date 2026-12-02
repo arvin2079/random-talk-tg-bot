@@ -36,6 +36,7 @@ from bot.keyboards.editor import (
     create_capacity_kb,
     create_contact_kb,
     create_fix_q_kb,
+    create_message_kb,
     create_prize_kb,
     create_question_kb,
     options_progress_kb,
@@ -108,7 +109,51 @@ async def _start_questions(
 ) -> None:
     quiz = await quiz_repo.create_draft(session, user.id, title)
     await state.update_data(quiz_id=quiz.id, from_editor=False)
+    await _ask_message(message, state, rs, edit=False)
+
+
+# ---------------------------------------------------------------- the card's message (optional)
+async def _ask_message(message: Message, state: FSMContext, rs: RuntimeSettings, *, edit: bool) -> None:
+    await state.set_state(CreateQuiz.message)
+    text = S.CREATE_ASK_MESSAGE.format(max=fa(await rs.get_int("bio_max_len")))
+    if edit:
+        await message.edit_text(text, reply_markup=create_message_kb())
+    else:
+        await message.answer(text, reply_markup=create_message_kb())
+
+
+@router.message(CreateQuiz.message)
+async def on_quiz_message(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    if quiz is None:
+        await state.clear()
+        await message.answer(S.NOT_FOUND)
+        return
+    text, err = await check_quiz_message(message, rs)
+    if err:
+        await message.answer(err)
+        return
+    quiz.message = text
+    await session.flush()
     await _ask_contact(message, state, edit=False)
+
+
+@router.callback_query(CreateQuiz.message, CreateCb.filter(F.action == "nomsg"))
+async def on_no_quiz_message(cb: CallbackQuery, state: FSMContext) -> None:
+    await cb.answer()
+    if isinstance(cb.message, Message):
+        await _ask_contact(cb.message, state, edit=True)
+
+
+async def check_quiz_message(message: Message, rs: RuntimeSettings) -> tuple[str, str | None]:
+    """The card message typed by the owner → (clean text, error or None). Shared with the editor."""
+    if not message.text:
+        return "", S.SEND_TEXT_ONLY
+    hi = await rs.get_int("bio_max_len")
+    text, err = validate_text(message.text, min_len=2, max_len=hi, forbid_links=True)
+    return text, (text_error(err, min_len=2, max_len=hi) if err else None)
 
 
 # ---------------------------------------------------------------- reward: Telegram ID or anonymous
@@ -712,6 +757,8 @@ async def resume_create(
     n = int(data.get("n") or 1)
     if current == CreateQuiz.title.state:
         await message.answer(S.CREATE_ASK_TITLE.format(max=fa(TITLE_MAX_LEN)), reply_markup=title_kb())
+    elif current == CreateQuiz.message.state:
+        await _ask_message(message, state, rs, edit=False)
     elif current == CreateQuiz.contact.state:
         await _ask_contact(message, state, edit=False)
     elif current == CreateQuiz.prize.state and session is not None and user is not None:

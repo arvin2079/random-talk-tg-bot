@@ -62,7 +62,7 @@ class User(Base):
     display_name: Mapped[str | None] = mapped_column(String(NAME_MAX_LEN))  # optional, chosen by the user
     sex: Mapped[str | None] = mapped_column(String(8), index=True)
     see_pref: Mapped[str] = mapped_column(String(8), default=SeePref.BOTH, server_default=SeePref.BOTH)
-    bio: Mapped[str | None] = mapped_column(Text)
+    bio: Mapped[str | None] = mapped_column(Text)  # legacy «message for others»; no longer asked or shown
     province: Mapped[str | None] = mapped_column(String(8), index=True)  # bot.provinces code, optional
     # Quiz-recommendation filter by the owner's province; empty/None = all provinces.
     see_provinces: Mapped[list[str] | None] = mapped_column(JSON)
@@ -92,6 +92,9 @@ class Quiz(Base):
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
     owner_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     title: Mapped[str | None] = mapped_column(String(TITLE_MAX_LEN))  # optional name given by the owner
+    # Optional message shown on this quiz's card before someone starts it (replaces the old per-user
+    # «message for others», users.bio, which is kept in the DB only for the record).
+    message: Mapped[str | None] = mapped_column(Text)
     min_correct: Mapped[int] = mapped_column(Integer)
     question_count: Mapped[int] = mapped_column(Integer)  # live (not deleted) questions
     status: Mapped[str] = mapped_column(String(16), default=QuizStatus.ACTIVE, index=True)

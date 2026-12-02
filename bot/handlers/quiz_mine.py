@@ -30,9 +30,9 @@ from bot.db.models import (
     User,
 )
 from bot.handlers import editor_views as ev
-from bot.handlers.quiz_create import ask_question_text, check_option, start_options
+from bot.handlers.quiz_create import ask_question_text, check_option, check_quiz_message, start_options
 from bot.keyboards.callbacks import EdCb, HubCb, MyQuizCb
-from bot.keyboards.editor import back_kb, capacity_kb, confirm_kb, setk_kb
+from bot.keyboards.editor import back_kb, capacity_kb, confirm_kb, message_edit_kb, setk_kb
 from bot.keyboards.main import with_home
 from bot.keyboards.quiz import share_kb
 from bot.repo import assets as asset_repo
@@ -168,6 +168,20 @@ async def cb_editor(
         await state.update_data(quiz_id=quiz.id, from_editor=True)
         await msg.edit_reply_markup(reply_markup=None)
         await ask_question_text(msg, state, rs, n=quiz.question_count + 1)
+        return
+    if a == "msg":
+        await cb.answer()
+        await state.set_state(EditQuiz.message)
+        await state.update_data(quiz_id=quiz.id, question_id=0, option=0, prompt_id=msg.message_id)
+        current = f"<i>{escape(quiz.message)}</i>" if quiz.message else S.ED_MESSAGE_NONE
+        text = S.ED_MESSAGE.format(current=current, max=fa(await rs.get_int("bio_max_len")))
+        await msg.edit_text(text, reply_markup=message_edit_kb(quiz))
+        return
+    if a == "msgdel":
+        quiz.message = None
+        await session.flush()
+        await cb.answer(S.ED_SAVED)
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
         return
     if a == "contact":  # toggle anonymous; an anonymous quiz needs at least one prize
         if quiz.share_contact and await ev.prize_count(session, quiz) == 0:
@@ -552,6 +566,23 @@ async def on_option_text(message: Message, state: FSMContext, user: User, sessio
     q.choices = choices
     await session.flush()
     await _saved(message, state, await ev.question_view(session, quiz, q, S.ED_SAVED))
+
+
+@router.message(EditQuiz.message)
+async def on_quiz_message(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
+    got = await _input(message, state, user, session)
+    if got is None:
+        return
+    text, err = await check_quiz_message(message, rs)
+    if err:
+        await message.answer(err)
+        return
+    quiz = got[0]
+    quiz.message = text
+    await session.flush()
+    await _saved(message, state, await ev.quiz_view(session, quiz, S.ED_SAVED))
 
 
 @router.message(EditQuiz.capacity)

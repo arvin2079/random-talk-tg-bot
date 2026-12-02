@@ -1,5 +1,6 @@
 import contextlib
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from html import escape
 from typing import Any
@@ -48,7 +49,7 @@ from bot.services.matching import (
 )
 from bot.services.text import validate_text
 from bot.states import Play
-from bot.views import contact_card, fa, quiz_title, rewards_text, short, text_error
+from bot.views import contact_card, fa, prize_kinds, quiz_title, rewards_text, short, text_error
 
 log = logging.getLogger(__name__)
 router = Router(name="play")
@@ -81,10 +82,12 @@ def card_text(
     mine: int,
     max_att: int,
     *,
-    prizes: int = 0,
-    bio_max: int | None = None,
+    prizes: Sequence[str] = (),
+    message_max: int | None = None,
 ) -> str:
-    bio = short(owner.bio or "—", bio_max) if bio_max else escape(owner.bio or "—")  # always escaped
+    raw = quiz.message or ""
+    body = short(raw, message_max) if message_max else escape(raw)  # always escaped
+    message = S.CARD_MESSAGE.format(text=body) if raw and message_max != 0 else ""
     return S.PLAY_CARD.format(
         title=quiz_title(quiz),
         rewards=S.CARD_REWARDS.format(items=rewards_text(quiz.share_contact, prizes)),
@@ -95,7 +98,7 @@ def card_text(
         else "",
         sex=S.SEX_ICON.get(owner.sex or "", "❔"),
         province=province_name(owner.province) or S.NO_PROVINCE,
-        bio=bio,
+        message=message,
         n=fa(quiz.question_count),
         k=fa(quiz.min_correct),
         attempts=fa(quiz.attempts_count),
@@ -112,16 +115,15 @@ async def build_card(
     """Card text + the banner's file id (if any). With a banner the text is a photo caption, so a long
     «message for others» is shortened to fit; if it still can't fit, the card goes out without it."""
     banner = await asset_repo.current(session, quiz.id, AssetKind.BANNER)
-    prizes = len(await asset_repo.prizes(session, quiz.id))
+    prizes = prize_kinds(await asset_repo.prizes(session, quiz.id))
     text = prefix + card_text(quiz, owner, left, mine, max_att, prizes=prizes)
     if banner is None:
         return text, None
     if len(text) > CAPTION_MAX:
-        bio_len = len(owner.bio or "")
-        keep = bio_len - (len(text) - CAPTION_MAX) - 10
-        if keep < 40:
+        keep = len(quiz.message or "") - (len(text) - CAPTION_MAX) - 10
+        if keep < 40:  # too little room left: the card goes out as text, with the full message
             return text, None
-        text = prefix + card_text(quiz, owner, left, mine, max_att, prizes=prizes, bio_max=keep)
+        text = prefix + card_text(quiz, owner, left, mine, max_att, prizes=prizes, message_max=keep)
     return text, banner.file_id
 
 
