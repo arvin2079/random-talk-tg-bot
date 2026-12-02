@@ -188,3 +188,11 @@ async def test_province_map(client: httpx.AsyncClient) -> None:
     female = (await client.get("/map?sex=female")).text
     assert "تهران: ۱ کاربر" in female and "اصفهان: ۰ کاربر" in female
     assert (await client.get("/map?sex=robot&period=x")).status_code == 200  # bad filters ignored
+
+
+def test_activity_chart_bars_are_not_restyled_by_other_pages() -> None:
+    """The home chart sizes `.bar` with `.hNN`; a later bare `.bar {height: …}` rule broke it once."""
+    from pathlib import Path
+
+    css = (Path(__file__).parents[1] / "dashboard/static/style.css").read_text()
+    assert not re.search(r"(^|[}\s])\.bar\s*\{", css)

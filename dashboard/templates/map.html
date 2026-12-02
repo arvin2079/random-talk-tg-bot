@@ -58,7 +58,7 @@
         <td>{{ loop.index|fa }}</td>
         <td class="nowrap"><i class="swatch lv{{ r.level }}"></i> <a href="/users?province={{ r.code }}">{{ r.name }}</a></td>
         <td><b>{{ r.count|fa }}</b></td>
-        <td class="nowrap"><span class="bar"><span style="width: {{ (100 * r.count / stats.top) if stats.top else 0 }}%"></span></span> {{ r.share|fa }}٪</td>
+        <td class="nowrap"><span class="share-bar"><span style="width: {{ (100 * r.count / stats.top) if stats.top else 0 }}%"></span></span> {{ r.share|fa }}٪</td>
       </tr>{% endfor %}
       </tbody>
     </table>
