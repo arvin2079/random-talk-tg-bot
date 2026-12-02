@@ -195,4 +195,4 @@ def test_activity_chart_bars_are_not_restyled_by_other_pages() -> None:
     from pathlib import Path
 
     css = (Path(__file__).parents[1] / "dashboard/static/style.css").read_text()
-    assert not re.search(r"(^|[}\s])\.bar\s*\{", css)
+    assert not re.search(r"(^|\})\s*\.bar\s*[{,]", css, re.MULTILINE)
