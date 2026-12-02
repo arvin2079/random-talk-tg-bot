@@ -41,3 +41,12 @@ def quiz_title(quiz: object) -> str:
     """The quiz's name for display (escaped), or «کوییز ۱۲» when it has none."""
     title = getattr(quiz, "title", None)
     return escape(title) if title else S.UNTITLED.format(id=fa(int(getattr(quiz, "id", 0))))
+
+
+def rewards_text(share_contact: bool, prizes: int) -> str:
+    """What a passer gets, e.g. «آیدی تلگرام سازنده + ۲ جایزهٔ ویژه»; "" if nothing."""
+    items = [S.REWARD_CONTACT] if share_contact else []
+    if prizes:
+        items.append(S.REWARD_PRIZE.format(n=fa(prizes)))
+    text = S.REWARD_JOIN.join(items)
+    return f"{S.REWARD_ANON} — {text}" if text and not share_contact else text

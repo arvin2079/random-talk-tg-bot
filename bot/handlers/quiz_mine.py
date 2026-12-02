@@ -19,6 +19,8 @@ from bot.config import Config
 from bot.db.models import (
     CHOICE_MAX_LEN,
     MAX_CHOICES,
+    MAX_PRIZES,
+    MAX_TAKERS_LIMIT,
     MIN_CHOICES,
     TITLE_MAX_LEN,
     AssetKind,
@@ -30,22 +32,19 @@ from bot.db.models import (
 from bot.handlers import editor_views as ev
 from bot.handlers.quiz_create import ask_question_text, check_option, start_options
 from bot.keyboards.callbacks import EdCb, HubCb, MyQuizCb
-from bot.keyboards.editor import back_kb, confirm_kb, setk_kb
+from bot.keyboards.editor import back_kb, capacity_kb, confirm_kb, setk_kb
 from bot.keyboards.main import with_home
 from bot.keyboards.quiz import share_kb
 from bot.repo import assets as asset_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
 from bot.services import panel
-from bot.services.assets import archive as archive_asset
 from bot.services.assets import send as send_asset
 from bot.services.text import validate_text
 from bot.states import EditQuiz
 from bot.views import fa, text_error
 
 router = Router(name="quiz_mine")
-
-PRIZE_TEXT_MAX = 1000
 
 
 # ---------------------------------------------------------------- list
@@ -170,12 +169,40 @@ async def cb_editor(
         await msg.edit_reply_markup(reply_markup=None)
         await ask_question_text(msg, state, rs, n=quiz.question_count + 1)
         return
+    if a == "contact":  # toggle anonymous; an anonymous quiz needs at least one prize
+        if quiz.share_contact and await ev.prize_count(session, quiz) == 0:
+            await cb.answer(S.NEED_PRIZE_FOR_HIDDEN, show_alert=True)
+            return
+        quiz.share_contact = not quiz.share_contact
+        await session.flush()
+        await cb.answer(
+            S.ED_CONTACT_TURNED_ON if quiz.share_contact else S.ED_CONTACT_TURNED_OFF, show_alert=True
+        )
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
+        return
+    if a == "cap":
+        await cb.answer()
+        await state.set_state(EditQuiz.capacity)
+        await state.update_data(quiz_id=quiz.id, question_id=0, option=0, prompt_id=msg.message_id)
+        await msg.edit_text(
+            S.ED_CAPACITY.format(capacity=ev.capacity_text(quiz)), reply_markup=capacity_kb(quiz)
+        )
+        return
+    if a == "setcap":
+        quiz.max_takers = callback_data.o or None  # 0 = unlimited
+        await session.flush()
+        await cb.answer(S.ED_SAVED)
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
+        return
     if a == "publish":
         if quiz.status != QuizStatus.DRAFT:
             await cb.answer()
             return
         if quiz.question_count == 0:
             await cb.answer(S.ED_NEED_QUESTION, show_alert=True)
+            return
+        if not quiz.share_contact and await ev.prize_count(session, quiz) == 0:
+            await cb.answer(S.NEED_REWARD, show_alert=True)
             return
         quiz.status = QuizStatus.ACTIVE
         await session.flush()
@@ -218,7 +245,7 @@ async def cb_editor(
         await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
         return
     if a in {"asset", "aset", "aview", "adel"}:
-        await _asset_action(cb, state, session, quiz, a, 1 if callback_data.o == 1 else 0)
+        await _asset_action(cb, state, session, quiz, a, 1 if callback_data.o == 1 else 0, callback_data.q)
         return
 
     # ---- question level
@@ -346,7 +373,7 @@ async def _option_action(
 
 
 async def _asset_action(
-    cb: CallbackQuery, state: FSMContext, session: AsyncSession, quiz: Quiz, a: str, which: int
+    cb: CallbackQuery, state: FSMContext, session: AsyncSession, quiz: Quiz, a: str, which: int, item: int
 ) -> None:
     msg = cb.message
     assert isinstance(msg, Message)
@@ -356,16 +383,29 @@ async def _asset_action(
         await cb.answer()
         await ev.show(msg, await ev.asset_view(session, quiz, which), edit=True)
     elif a == "aset":
+        if which == 1 and await ev.prize_count(session, quiz) >= MAX_PRIZES:
+            await cb.answer(S.PRIZES_MAX.format(max=fa(MAX_PRIZES)), show_alert=True)
+            return
         prompt = S.ASK_BANNER if which == 0 else S.ASK_PRIZE
         await _prompt(cb, state, EditQuiz.banner if which == 0 else EditQuiz.prize, quiz, None, prompt, back)
     elif a == "aview":
-        asset = await asset_repo.current(session, quiz.id, kind)
+        if which == 1:
+            asset = next((p for p in await asset_repo.prizes(session, quiz.id) if p.id == item), None)
+        else:
+            asset = await asset_repo.current(session, quiz.id, kind)
         await cb.answer()
         if asset is not None and msg.bot is not None:
             await send_asset(msg.bot, msg.chat.id, asset)
     elif a == "adel":
         # Soft: the file stays on Telegram and the row stays in the DB, tagged as removed by the owner.
-        await asset_repo.remove(session, quiz.id, kind, by="owner")
+        if which == 1:
+            items = await asset_repo.prizes(session, quiz.id)
+            if not quiz.share_contact and len(items) <= 1:
+                await cb.answer(S.CANT_REMOVE_LAST_REWARD, show_alert=True)
+                return
+            await asset_repo.remove_item(session, quiz.id, item, by="owner")
+        else:
+            await asset_repo.remove(session, quiz.id, kind, by="owner")
         await cb.answer(S.ASSET_REMOVED)
         await ev.show(msg, await ev.asset_view(session, quiz, which), edit=True)
 
@@ -514,6 +554,21 @@ async def on_option_text(message: Message, state: FSMContext, user: User, sessio
     await _saved(message, state, await ev.question_view(session, quiz, q, S.ED_SAVED))
 
 
+@router.message(EditQuiz.capacity)
+async def on_capacity(message: Message, state: FSMContext, user: User, session: AsyncSession) -> None:
+    got = await _input(message, state, user, session)
+    if got is None:
+        return
+    n = ev.parse_capacity(message.text or "")
+    if n is None:
+        await message.answer(S.BUDGET_BAD.format(max=fa(MAX_TAKERS_LIMIT)))
+        return
+    quiz = got[0]
+    quiz.max_takers = n
+    await session.flush()
+    await _saved(message, state, await ev.quiz_view(session, quiz, S.ED_SAVED))
+
+
 @router.message(EditQuiz.banner)
 @router.message(EditQuiz.prize)
 async def on_asset(
@@ -525,19 +580,8 @@ async def on_asset(
     quiz = got[0]
     banner = await state.get_state() == EditQuiz.banner.state
     kind = AssetKind.BANNER if banner else AssetKind.PRIZE
-    asset = asset_repo.from_message(message, kind=kind, text_max=PRIZE_TEXT_MAX)
-    if asset is None:
-        await message.answer(S.BANNER_NEED_PHOTO if banner else S.PRIZE_UNSUPPORTED)
+    err = await ev.store_asset(message, session, quiz, user, kind, config.archive_chat_id if config else None)
+    if err:
+        await message.answer(err)
         return
-    if asset.media == "text":
-        text, err = validate_text(asset.text, min_len=1, max_len=PRIZE_TEXT_MAX, forbid_links=False)
-        if err:
-            await message.answer(text_error(err, min_len=1, max_len=PRIZE_TEXT_MAX))
-            return
-        asset.text = text
-    await asset_repo.put(session, quiz, asset)
-    if message.bot is not None:
-        note = S.ARCHIVE_NOTE.format(kind=kind, quiz=quiz.id, owner=user.id, username=user.username or "—")
-        await archive_asset(message.bot, config.archive_chat_id if config else None, asset, note)
-    await session.flush()
     await _saved(message, state, await ev.asset_view(session, quiz, 0 if banner else 1, S.ASSET_SAVED))

@@ -21,7 +21,8 @@ class EdCb(CallbackData, prefix="ed"):
     """Quiz editor (drafts and published quizzes). Ownership is re-checked for every action."""
 
     # quiz: show | title | k | setk | addq | publish | pause | resume | share | del | delok
-    # banner / prize: asset (o: 0 banner, 1 prize) | aset | aview | adel
+    # rewards: contact (toggle anonymous) | cap (capacity screen) | setcap (o: 0 = unlimited)
+    # banner / prize: asset (o: 0 banner, 1 prize) | aset | aview | adel (prize items: q = asset id)
     # question: qshow | qtext | qans | tomc | totext | up | down | qdel | qdelok | oadd
     # option: oshow | otext | ocorrect | odel
     action: str

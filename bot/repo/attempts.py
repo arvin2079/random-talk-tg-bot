@@ -14,6 +14,7 @@ async def unlocked_by(session: AsyncSession, user_id: int, limit: int = 20) -> l
         .where(
             Attempt.user_id == user_id,
             Attempt.passed.is_(True),
+            Attempt.contact_shared.is_(True),
             Attempt.revoked_at.is_(None),
             Attempt.user_hidden_at.is_(None),  # the answerer removed it from their list
             User.deleted_at.is_(None),
@@ -31,6 +32,7 @@ async def unlocked_me(session: AsyncSession, user_id: int, limit: int = 20) -> l
         .where(
             Attempt.owner_id == user_id,
             Attempt.passed.is_(True),
+            Attempt.contact_shared.is_(True),
             Attempt.revoked_at.is_(None),
             Attempt.owner_hidden_at.is_(None),  # the quiz owner removed it from their list
             User.deleted_at.is_(None),
@@ -56,6 +58,7 @@ async def are_connected(session: AsyncSession, a: int, b: int) -> bool:
     stmt = select(
         exists().where(
             Attempt.passed.is_(True),
+            Attempt.contact_shared.is_(True),
             Attempt.revoked_at.is_(None),
             or_(
                 and_(Attempt.user_id == a, Attempt.owner_id == b),

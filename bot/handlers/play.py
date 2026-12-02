@@ -10,7 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InputMediaPhoto, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from redis.asyncio import Redis
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,7 +48,7 @@ from bot.services.matching import (
 )
 from bot.services.text import validate_text
 from bot.states import Play
-from bot.views import contact_card, fa, quiz_title, short, text_error
+from bot.views import contact_card, fa, quiz_title, rewards_text, short, text_error
 
 log = logging.getLogger(__name__)
 router = Router(name="play")
@@ -81,13 +81,18 @@ def card_text(
     mine: int,
     max_att: int,
     *,
-    has_prize: bool = False,
+    prizes: int = 0,
     bio_max: int | None = None,
 ) -> str:
     bio = short(owner.bio or "—", bio_max) if bio_max else escape(owner.bio or "—")  # always escaped
     return S.PLAY_CARD.format(
         title=quiz_title(quiz),
-        prize=S.CARD_PRIZE if has_prize else "",
+        rewards=S.CARD_REWARDS.format(items=rewards_text(quiz.share_contact, prizes)),
+        capacity=S.CARD_CAPACITY.format(
+            left=fa(max(quiz.max_takers - quiz.takers_count, 0)), max=fa(quiz.max_takers)
+        )
+        if quiz.max_takers is not None
+        else "",
         sex=S.SEX_ICON.get(owner.sex or "", "❔"),
         province=province_name(owner.province) or S.NO_PROVINCE,
         bio=bio,
@@ -107,8 +112,8 @@ async def build_card(
     """Card text + the banner's file id (if any). With a banner the text is a photo caption, so a long
     «message for others» is shortened to fit; if it still can't fit, the card goes out without it."""
     banner = await asset_repo.current(session, quiz.id, AssetKind.BANNER)
-    has_prize = await asset_repo.current(session, quiz.id, AssetKind.PRIZE) is not None
-    text = prefix + card_text(quiz, owner, left, mine, max_att, has_prize=has_prize)
+    prizes = len(await asset_repo.prizes(session, quiz.id))
+    text = prefix + card_text(quiz, owner, left, mine, max_att, prizes=prizes)
     if banner is None:
         return text, None
     if len(text) > CAPTION_MAX:
@@ -116,7 +121,7 @@ async def build_card(
         keep = bio_len - (len(text) - CAPTION_MAX) - 10
         if keep < 40:
             return text, None
-        text = prefix + card_text(quiz, owner, left, mine, max_att, has_prize=has_prize, bio_max=keep)
+        text = prefix + card_text(quiz, owner, left, mine, max_att, prizes=prizes, bio_max=keep)
     return text, banner.file_id
 
 
@@ -566,9 +571,25 @@ async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_
     )
     if revoked:
         return S.SHARED_REASONS["revoked"]
-    if await attempts_used(session, user.id, quiz.id) >= max_att:
+    used = await attempts_used(session, user.id, quiz.id)
+    if used >= max_att:
         return S.SHARED_REASONS["no_attempts"].format(max=fa(max_att))
+    if quiz.is_full and used == 0:
+        return S.SHARED_REASONS["full"]
     return S.SHARED_REASONS["unavailable"]
+
+
+async def _notify_full(bot: Bot, session: AsyncSession, quiz: Quiz, owner: User) -> None:
+    """Tell the owner their quiz reached its capacity (it's no longer offered to anyone new)."""
+    try:
+        await bot.send_message(
+            owner.id, S.OWNER_FULL.format(title=quiz_title(quiz), max=fa(quiz.max_takers or 0))
+        )
+    except TelegramForbiddenError:
+        await session.execute(update(User).where(User.id == owner.id).values(bot_blocked=True))
+        await session.commit()
+    except Exception:
+        log.exception("failed to tell owner %s that quiz %s is full", owner.id, quiz.id)
 
 
 def _progress(done: int, n: int) -> str:
@@ -664,11 +685,13 @@ async def cb_start(
         await cb.answer()
         await put_text(cb.message, await _quota_text(user, rs, limits), None, edit=True)
         return
-    picked = await get_eligible_quiz(
-        session, user, callback_data.quiz_id, max_attempts=await max_attempts(rs)
-    )
+    max_att = await max_attempts(rs)
+    picked = await get_eligible_quiz(session, user, callback_data.quiz_id, max_attempts=max_att)
     if picked is None:
-        await cb.answer(S.QUIZ_GONE, show_alert=True)
+        gone = await session.get(Quiz, callback_data.quiz_id)
+        await cb.answer(
+            await unavailable_reason(session, user, gone, max_att) if gone else S.QUIZ_GONE, show_alert=True
+        )
         return
     quiz, _ = picked
     questions = await quiz_repo.get_questions(session, quiz.id)
@@ -884,7 +907,9 @@ async def finish_attempt(
         questions = await quiz_repo.get_questions(session, quiz_id) if picked else []
         if picked is None or [q.id for q in questions] != qids or len(answers) != len(qids):
             await state.clear()
-            await message.answer(S.QUIZ_GONE, reply_markup=play_next_kb())
+            gone = await session.get(Quiz, quiz_id) if picked is None else None
+            reason = await unavailable_reason(session, user, gone, max_att) if gone else S.QUIZ_GONE
+            await message.answer(reason, reply_markup=play_next_kb())
             return
         quiz, owner = picked
         if await limits.used("attempt", user.id) >= await daily_limit(user, rs):
@@ -903,6 +928,21 @@ async def finish_attempt(
         correct = sum(verdicts)
         passed = correct >= quiz.min_correct
         attempt_no = await attempts_used(session, user.id, quiz.id) + 1
+        if attempt_no == 1:
+            # Take one place (atomic: two people finishing at once can't both get the last one).
+            taken = await session.execute(
+                update(Quiz)
+                .where(
+                    Quiz.id == quiz.id,
+                    or_(Quiz.max_takers.is_(None), Quiz.takers_count < Quiz.max_takers),
+                )
+                .values(takers_count=Quiz.takers_count + 1)
+            )
+            if not taken.rowcount:  # type: ignore[attr-defined]
+                await session.rollback()
+                await state.clear()
+                await status.edit_text(S.SHARED_REASONS["full"], reply_markup=play_next_kb())
+                return
         session.add(
             Attempt(
                 quiz_id=quiz.id,
@@ -914,6 +954,7 @@ async def finish_attempt(
                 total=len(verdicts),
                 passed=passed,
                 attempt_no=attempt_no,
+                contact_shared=quiz.share_contact,
             )
         )
         try:
@@ -942,6 +983,9 @@ async def finish_attempt(
         await state.clear()
         await session.refresh(user)
         await session.refresh(owner)
+        await session.refresh(quiz)
+        if attempt_no == 1 and quiz.max_takers is not None and quiz.takers_count == quiz.max_takers:
+            await _notify_full(bot, session, quiz, owner)
 
         n, k = fa(len(verdicts)), fa(quiz.min_correct)
         if not passed:
@@ -954,22 +998,33 @@ async def finish_attempt(
             return
 
         await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, k=k))
-        await send_contact(bot, message.chat.id, contact_card(owner), owner)
-        prize = await asset_repo.current(session, quiz.id, AssetKind.PRIZE)
-        if prize is not None:
+        anonymous = not quiz.share_contact
+        if anonymous:
+            await message.answer(S.PASS_NO_CONTACT)
+        else:
+            await send_contact(bot, message.chat.id, contact_card(owner), owner)
+        prizes = await asset_repo.prizes(session, quiz.id)
+        if prizes:
             try:
-                await message.answer(S.PRIZE_INTRO)
-                await send_asset(bot, message.chat.id, prize)
+                if not anonymous:
+                    await message.answer(S.PRIZE_INTRO)
+                for prize in prizes:
+                    await send_asset(bot, message.chat.id, prize)
             except Exception:
                 log.exception("failed to deliver the prize of quiz %s", quiz.id)
         await message.answer("👇", reply_markup=play_next_kb())
         try:
-            await send_contact(
-                bot,
-                owner.id,
-                S.OWNER_NOTIFY.format(quiz_id=fa(quiz.id), c=fa(correct), n=n) + contact_card(user),
-                user,
-            )
+            if anonymous:  # nobody's ID is swapped: the owner only hears that someone passed
+                await bot.send_message(
+                    owner.id, S.OWNER_NOTIFY_ANON.format(quiz_id=fa(quiz.id), c=fa(correct), n=n)
+                )
+            else:
+                await send_contact(
+                    bot,
+                    owner.id,
+                    S.OWNER_NOTIFY.format(quiz_id=fa(quiz.id), c=fa(correct), n=n) + contact_card(user),
+                    user,
+                )
         except TelegramForbiddenError:
             await session.execute(update(User).where(User.id == owner.id).values(bot_blocked=True))
             await session.commit()

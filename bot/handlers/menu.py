@@ -112,7 +112,9 @@ async def on_menu(
 
 
 @router.callback_query(FlowCb.filter(F.action == "stay"))
-async def cb_stay(cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings) -> None:
+async def cb_stay(
+    cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings, user: User, session: AsyncSession
+) -> None:
     await cb.answer()
     if not isinstance(cb.message, Message):
         return
@@ -121,7 +123,7 @@ async def cb_stay(cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings) -> 
     if current.startswith("Play:"):
         await resume_play(cb.message, state)
     elif current.startswith("CreateQuiz:"):
-        await resume_create(cb.message, state, rs)
+        await resume_create(cb.message, state, rs, session, user)
 
 
 @router.callback_query(FlowCb.filter(F.action == "leave"))

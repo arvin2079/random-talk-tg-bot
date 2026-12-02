@@ -1,4 +1,5 @@
-"""Creating a quiz: name → questions one by one (free text or multiple choice) → pass mark → publish.
+"""Creating a quiz: name → reward (show my Telegram ID, or anonymous) → prize items → capacity →
+questions one by one (free text or multiple choice) → pass mark → publish.
 
 Everything is saved as a draft quiz as it goes, so the user can open the editor at any point to change
 earlier questions, and nothing is lost when they leave. The option-by-option step is shared with the
@@ -14,21 +15,38 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import CHOICE_MAX_LEN, MAX_CHOICES, MIN_CHOICES, TITLE_MAX_LEN, Quiz, QuizStatus, User
+from bot.config import Config
+from bot.db.models import (
+    CHOICE_MAX_LEN,
+    MAX_CHOICES,
+    MAX_PRIZES,
+    MAX_TAKERS_LIMIT,
+    MIN_CHOICES,
+    TITLE_MAX_LEN,
+    AssetKind,
+    Quiz,
+    QuizStatus,
+    User,
+)
 from bot.handlers import editor_views as ev
 from bot.keyboards.callbacks import CreateCb
 from bot.keyboards.editor import (
     correct_kb,
     create_answer_kb,
+    create_capacity_kb,
+    create_contact_kb,
     create_fix_q_kb,
+    create_prize_kb,
     create_question_kb,
     options_progress_kb,
     setk_kb,
     title_kb,
 )
 from bot.keyboards.quiz import choices_block
+from bot.repo import assets as asset_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo.settings import RuntimeSettings
+from bot.services import panel
 from bot.services.normalize import normalize_answer
 from bot.services.text import TextError, validate_text
 from bot.states import CreateQuiz
@@ -90,7 +108,172 @@ async def _start_questions(
 ) -> None:
     quiz = await quiz_repo.create_draft(session, user.id, title)
     await state.update_data(quiz_id=quiz.id, from_editor=False)
+    await _ask_contact(message, state, edit=False)
+
+
+# ---------------------------------------------------------------- reward: Telegram ID or anonymous
+async def _ask_contact(message: Message, state: FSMContext, *, edit: bool) -> None:
+    await state.set_state(CreateQuiz.contact)
+    if edit:
+        await message.edit_text(S.CREATE_ASK_CONTACT, reply_markup=create_contact_kb())
+    else:
+        await message.answer(S.CREATE_ASK_CONTACT, reply_markup=create_contact_kb())
+
+
+@router.callback_query(CreateQuiz.contact, CreateCb.filter(F.action == "contact"))
+async def on_contact(
+    cb: CallbackQuery, callback_data: CreateCb, state: FSMContext, user: User, session: AsyncSession
+) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    await cb.answer()
+    if quiz is None or not isinstance(cb.message, Message):
+        return
+    quiz.share_contact = bool(callback_data.value)
+    await session.flush()
+    await _show_prizes(cb.message, state, session, quiz, edit=True)
+
+
+# ---------------------------------------------------------------- prize items (optional unless anonymous)
+async def _show_prizes(
+    message: Message, state: FSMContext, session: AsyncSession, quiz: Quiz, *, edit: bool
+) -> None:
+    await state.set_state(CreateQuiz.prize)
+    items = await asset_repo.prizes(session, quiz.id)
+    required = not quiz.share_contact
+    mx = fa(MAX_PRIZES)
+    if not items:
+        text = (S.CREATE_ASK_PRIZE_REQUIRED if required else S.CREATE_ASK_PRIZE).format(max=mx)
+    else:
+        fmt = S.CREATE_PRIZES_FULL if len(items) >= MAX_PRIZES else S.CREATE_PRIZES_SO_FAR
+        text = fmt.format(k=fa(len(items)), max=mx, items=ev.prize_items(items))
+    kb = create_prize_kb(len(items), required=required)
+    if edit:
+        await message.edit_text(text, reply_markup=kb)
+        await state.update_data(prompt_id=message.message_id)
+        return
+    old = (await state.get_data()).get("prompt_id")
+    sent = await message.answer(text, reply_markup=kb)
+    if isinstance(old, int) and message.bot is not None:
+        await panel.strip_buttons(message.bot, message.chat.id, old)
+    await state.update_data(prompt_id=sent.message_id)
+
+
+@router.message(CreateQuiz.prize)
+async def on_prize(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, config: Config | None = None
+) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    if quiz is None:
+        await state.clear()
+        await message.answer(S.NOT_FOUND)
+        return
+    if await ev.prize_count(session, quiz) >= MAX_PRIZES:
+        await message.answer(S.PRIZES_MAX.format(max=fa(MAX_PRIZES)))
+        return
+    archive = config.archive_chat_id if config else None
+    err = await ev.store_asset(message, session, quiz, user, AssetKind.PRIZE, archive)
+    if err:
+        await message.answer(err)
+        return
+    await _show_prizes(message, state, session, quiz, edit=False)
+
+
+@router.callback_query(CreateQuiz.prize, CreateCb.filter(F.action == "prizeundo"))
+async def on_prize_undo(cb: CallbackQuery, state: FSMContext, user: User, session: AsyncSession) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    await cb.answer()
+    if quiz is None or not isinstance(cb.message, Message):
+        return
+    items = await asset_repo.prizes(session, quiz.id)
+    if items:
+        await asset_repo.remove_item(session, quiz.id, items[-1].id, by="owner")
+    await _show_prizes(cb.message, state, session, quiz, edit=True)
+
+
+@router.callback_query(CreateQuiz.prize, CreateCb.filter(F.action == "prizedone"))
+async def on_prize_done(cb: CallbackQuery, state: FSMContext, user: User, session: AsyncSession) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    if quiz is None or not isinstance(cb.message, Message):
+        await cb.answer()
+        return
+    if not quiz.share_contact and await ev.prize_count(session, quiz) == 0:
+        await cb.answer(S.NEED_REWARD, show_alert=True)
+        return
+    await cb.answer()
+    await _ask_budget(cb.message, state, edit=True)
+
+
+# ---------------------------------------------------------------- capacity
+async def _ask_budget(message: Message, state: FSMContext, *, edit: bool) -> None:
+    await state.set_state(CreateQuiz.budget)
+    if edit:
+        await message.edit_text(S.CREATE_ASK_BUDGET, reply_markup=create_capacity_kb())
+        await state.update_data(prompt_id=message.message_id)
+    else:
+        sent = await message.answer(S.CREATE_ASK_BUDGET, reply_markup=create_capacity_kb())
+        await state.update_data(prompt_id=sent.message_id)
+
+
+@router.callback_query(CreateQuiz.budget, CreateCb.filter(F.action == "cap"))
+async def on_budget_button(
+    cb: CallbackQuery,
+    callback_data: CreateCb,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    await cb.answer()
+    if (
+        quiz is None
+        or not isinstance(cb.message, Message)
+        or not 0 <= callback_data.value <= MAX_TAKERS_LIMIT
+    ):
+        return
+    await _set_budget(cb.message, state, session, rs, quiz, callback_data.value or None)
+
+
+@router.message(CreateQuiz.budget)
+async def on_budget_text(
+    message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    if quiz is None:
+        await state.clear()
+        await message.answer(S.NOT_FOUND)
+        return
+    n = ev.parse_capacity(message.text or "")
+    if n is None:
+        await message.answer(S.BUDGET_BAD.format(max=fa(MAX_TAKERS_LIMIT)))
+        return
+    await _set_budget(message, state, session, rs, quiz, n)
+
+
+async def _set_budget(
+    message: Message, state: FSMContext, session: AsyncSession, rs: RuntimeSettings, quiz: Quiz, n: int | None
+) -> None:
+    quiz.max_takers = n
+    await session.flush()
+    prompt_id = (await state.get_data()).get("prompt_id")
+    if isinstance(prompt_id, int) and message.bot is not None:
+        await panel.strip_buttons(message.bot, message.chat.id, prompt_id)
     await ask_question_text(message, state, rs, n=1)
+
+
+@router.callback_query(CreateQuiz.prize, CreateCb.filter(F.action == "back"))
+@router.callback_query(CreateQuiz.budget, CreateCb.filter(F.action == "back"))
+async def on_step_back(
+    cb: CallbackQuery, callback_data: CreateCb, state: FSMContext, user: User, session: AsyncSession
+) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    await cb.answer()
+    if quiz is None or not isinstance(cb.message, Message):
+        return
+    if callback_data.value == 2:  # capacity → prizes
+        await _show_prizes(cb.message, state, session, quiz, edit=True)
+    else:  # prizes → Telegram ID / anonymous
+        await _ask_contact(cb.message, state, edit=True)
 
 
 # Per-question scratch data, reset whenever a new question starts.
@@ -516,13 +699,27 @@ async def on_cancel(cb: CallbackQuery, state: FSMContext, user: User, session: A
     await cb.message.edit_text(S.CREATE_DRAFT_KEPT)
 
 
-async def resume_create(message: Message, state: FSMContext, rs: RuntimeSettings) -> None:
+async def resume_create(
+    message: Message,
+    state: FSMContext,
+    rs: RuntimeSettings,
+    session: AsyncSession | None = None,
+    user: User | None = None,
+) -> None:
     """«▶️ ادامه» after a menu tap mid-creation: repeat the prompt of the current step."""
     current = await state.get_state()
     data = await state.get_data()
     n = int(data.get("n") or 1)
     if current == CreateQuiz.title.state:
         await message.answer(S.CREATE_ASK_TITLE.format(max=fa(TITLE_MAX_LEN)), reply_markup=title_kb())
+    elif current == CreateQuiz.contact.state:
+        await _ask_contact(message, state, edit=False)
+    elif current == CreateQuiz.prize.state and session is not None and user is not None:
+        quiz = await _owned_quiz(session, state, user)
+        if quiz is not None:
+            await _show_prizes(message, state, session, quiz, edit=False)
+    elif current == CreateQuiz.budget.state:
+        await _ask_budget(message, state, edit=False)
     elif current == CreateQuiz.question.state and data.get("fixing_q"):
         await message.answer(_fix_q_text(data), reply_markup=create_fix_q_kb())
     elif current == CreateQuiz.question.state:

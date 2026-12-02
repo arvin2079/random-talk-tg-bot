@@ -10,6 +10,9 @@ class Onboarding(StatesGroup):
 
 class CreateQuiz(StatesGroup):
     title = State()
+    contact = State()  # show the Telegram ID to passers, or publish anonymously
+    prize = State()  # prize items (any mix of text, links, files); required when anonymous
+    budget = State()  # capacity: how many people may take it
     question = State()
     answer = State()
     choices = State()  # multiple choice: waiting for the options
@@ -26,6 +29,7 @@ class EditQuiz(StatesGroup):
     oadd = State()
     banner = State()  # waiting for a photo
     prize = State()  # waiting for a link/text or any file
+    capacity = State()  # waiting for a number
 
 
 class Play(StatesGroup):

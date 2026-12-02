@@ -6,14 +6,83 @@ from aiogram.types import InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import AssetKind, Question, Quiz, QuizStatus
-from bot.keyboards.editor import asset_kb, option_kb, question_kb, quiz_kb
+from bot.db.models import MAX_PRIZES, MAX_TAKERS_LIMIT, AssetKind, Question, Quiz, QuizAsset, QuizStatus, User
+from bot.keyboards.editor import asset_kb, option_kb, prizes_kb, question_kb, quiz_kb
 from bot.keyboards.quiz import choices_block
 from bot.repo import assets as asset_repo
 from bot.repo import quizzes as quiz_repo
-from bot.views import fa, quiz_title, short
+from bot.services.assets import archive as archive_asset
+from bot.services.normalize import _DIGIT_MAP
+from bot.services.text import validate_text
+from bot.views import fa, quiz_title, rewards_text, short, text_error
+
+PRIZE_TEXT_MAX = 1000
 
 View = tuple[str, InlineKeyboardMarkup]
+
+
+async def prize_count(session: AsyncSession, quiz: Quiz) -> int:
+    return len(await asset_repo.prizes(session, quiz.id))
+
+
+def prize_items(prizes: list[QuizAsset]) -> str:
+    lines = []
+    for i, a in enumerate(prizes, start=1):
+        detail = a.file_name or (a.text if a.media == "text" else a.text)
+        lines.append(
+            S.PRIZE_ITEM.format(
+                i=fa(i),
+                kind=S.ASSET_STATE.get(a.media, a.media),
+                detail=f" — <i>{escape(short_raw(detail, 60))}</i>" if detail else "",
+            )
+        )
+    return "\n".join(lines)
+
+
+def short_raw(text: str, n: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def capacity_text(quiz: Quiz) -> str:
+    takers = fa(quiz.takers_count)
+    if quiz.max_takers is None:
+        return S.ED_CAPACITY_UNLIMITED.format(takers=takers)
+    fmt = S.ED_CAPACITY_FULL if quiz.is_full else S.ED_CAPACITY_OF
+    return fmt.format(takers=takers, max=fa(quiz.max_takers))
+
+
+def parse_capacity(raw: str) -> int | None:
+    """A typed capacity (Persian or Latin digits) → 1..MAX_TAKERS_LIMIT, else None."""
+    text = raw.strip().translate(_DIGIT_MAP).replace(",", "").replace("٬", "")
+    if not text.isdigit():
+        return None
+    n = int(text)
+    return n if 1 <= n <= MAX_TAKERS_LIMIT else None
+
+
+async def store_asset(
+    message: Message, session: AsyncSession, quiz: Quiz, user: User, kind: str, archive_chat_id: int | None
+) -> str | None:
+    """Save a banner/prize sent as a message (kept on Telegram, audited). Returns an error text or None."""
+    banner = kind == AssetKind.BANNER
+    asset = asset_repo.from_message(message, kind=kind, text_max=PRIZE_TEXT_MAX)
+    if asset is None:
+        return S.BANNER_NEED_PHOTO if banner else S.PRIZE_UNSUPPORTED
+    if asset.media == "text":
+        text, err = validate_text(asset.text, min_len=1, max_len=PRIZE_TEXT_MAX, forbid_links=False)
+        if err:
+            return text_error(err, min_len=1, max_len=PRIZE_TEXT_MAX)
+        asset.text = text
+    if banner:
+        await asset_repo.put(session, quiz, asset)  # one banner: the old one is kept, tagged «replaced»
+    else:
+        await asset_repo.add(session, quiz, asset)  # prizes: several items
+    if message.bot is not None:
+        note = S.ARCHIVE_NOTE.format(kind=kind, quiz=quiz.id, owner=user.id, username=user.username or "—")
+        await archive_asset(message.bot, archive_chat_id, asset, note)
+    await session.flush()
+    return None
 
 
 async def quiz_view(session: AsyncSession, quiz: Quiz, note: str = "") -> View:
@@ -29,6 +98,8 @@ async def quiz_view(session: AsyncSession, quiz: Quiz, note: str = "") -> View:
         n=fa(len(questions)),
         attempts=fa(quiz.attempts_count),
         passes=fa(quiz.passes_count),
+        rewards=rewards_text(quiz.share_contact, await prize_count(session, quiz)) or S.ED_REWARD_NONE,
+        capacity=capacity_text(quiz),
         questions="\n".join(lines) if lines else S.ED_NO_QUESTIONS,
     )
     if quiz.status == QuizStatus.DRAFT:
@@ -64,6 +135,12 @@ KINDS = (AssetKind.BANNER, AssetKind.PRIZE)  # EdCb.o: 0 = banner, 1 = prize
 
 
 async def asset_view(session: AsyncSession, quiz: Quiz, which: int, note: str = "") -> View:
+    if which == 1:
+        items = await asset_repo.prizes(session, quiz.id)
+        text = S.ED_PRIZE.format(
+            k=fa(len(items)), max=fa(MAX_PRIZES), items=prize_items(items) or S.ED_PRIZE_EMPTY
+        )
+        return (f"{note}\n\n" if note else "") + text, prizes_kb(quiz, items)
     asset = await asset_repo.current(session, quiz.id, KINDS[which])
     if asset is None:
         state = S.ASSET_NONE

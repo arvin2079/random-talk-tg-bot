@@ -4,7 +4,7 @@ from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot import strings_fa as S
-from bot.db.models import MAX_CHOICES, MIN_CHOICES, Question, Quiz, QuizStatus
+from bot.db.models import MAX_CHOICES, MAX_PRIZES, MIN_CHOICES, Question, Quiz, QuizAsset, QuizStatus
 from bot.keyboards.callbacks import CreateCb, EdCb, MyQuizCb
 from bot.keyboards.quiz import choice_button
 from bot.services.normalize import to_persian_digits as fa
@@ -20,7 +20,12 @@ def quiz_kb(quiz: Quiz, questions: list[Question]) -> InlineKeyboardMarkup:
     b.button(text=S.BTN_ED_K, callback_data=EdCb(action="k", quiz=quiz.id))
     b.button(text=S.BTN_ED_BANNER, callback_data=EdCb(action="asset", quiz=quiz.id, o=0))
     b.button(text=S.BTN_ED_PRIZE, callback_data=EdCb(action="asset", quiz=quiz.id, o=1))
-    tail = [3, 2]
+    b.button(
+        text=S.BTN_ED_CONTACT_ON if quiz.share_contact else S.BTN_ED_CONTACT_OFF,
+        callback_data=EdCb(action="contact", quiz=quiz.id),
+    )
+    b.button(text=S.BTN_ED_CAPACITY, callback_data=EdCb(action="cap", quiz=quiz.id))
+    tail = [3, 2, 2]
     if quiz.status == QuizStatus.DRAFT:
         b.button(text=S.BTN_PUBLISH, callback_data=EdCb(action="publish", quiz=quiz.id))
         tail.append(1)
@@ -191,4 +196,80 @@ def asset_kb(quiz: Quiz, which: int, exists: bool) -> InlineKeyboardMarkup:
         b.button(text=S.BTN_ASSET_DEL, callback_data=EdCb(action="adel", quiz=quiz.id, o=which))
     b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
     b.adjust(1, 2, 1) if exists else b.adjust(1, 1)
+    return b.as_markup()
+
+
+CAPACITY_PRESETS = (10, 20, 50, 100)
+
+
+def _capacity_buttons(b: InlineKeyboardBuilder, make: object) -> None:
+    b.button(text=S.BTN_UNLIMITED, callback_data=make(0))  # type: ignore[operator]
+    for n in CAPACITY_PRESETS:
+        b.button(text=S.BTN_CAPACITY_N.format(n=fa(n)), callback_data=make(n))  # type: ignore[operator]
+
+
+def capacity_kb(quiz: Quiz) -> InlineKeyboardMarkup:
+    """Editor: change the capacity (0 = unlimited); a typed number works too."""
+    b = InlineKeyboardBuilder()
+    _capacity_buttons(b, lambda n: EdCb(action="setcap", quiz=quiz.id, o=n))
+    b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
+    b.adjust(1, 4, 1)
+    return b.as_markup()
+
+
+def create_capacity_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    _capacity_buttons(b, lambda n: CreateCb(action="cap", value=n))
+    b.button(text=S.BTN_BACK_STEP, callback_data=CreateCb(action="back", value=2))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    b.adjust(1, 4, 2)
+    return b.as_markup()
+
+
+def create_contact_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_CONTACT_YES, callback_data=CreateCb(action="contact", value=1))
+    b.button(text=S.BTN_CONTACT_NO, callback_data=CreateCb(action="contact", value=0))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def create_prize_kb(count: int, *, required: bool) -> InlineKeyboardMarkup:
+    """Prize step of creation: items are sent as messages; at least one if the quiz is anonymous."""
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    if count:
+        b.button(text=S.BTN_CONTINUE, callback_data=CreateCb(action="prizedone"))
+        b.button(text=S.BTN_PRIZE_UNDO, callback_data=CreateCb(action="prizeundo"))
+        rows.append(2)
+    elif not required:
+        b.button(text=S.BTN_NO_PRIZE, callback_data=CreateCb(action="prizedone"))
+        rows.append(1)
+    b.button(text=S.BTN_BACK_STEP, callback_data=CreateCb(action="back", value=1))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    rows.append(2)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+def prizes_kb(quiz: Quiz, items: list[QuizAsset]) -> InlineKeyboardMarkup:
+    """Editor: the quiz's prize items, each viewable/removable, plus «add»."""
+    b = InlineKeyboardBuilder()
+    rows: list[int] = []
+    if len(items) < MAX_PRIZES:
+        b.button(text=S.BTN_PRIZE_ADD, callback_data=EdCb(action="aset", quiz=quiz.id, o=1))
+        rows.append(1)
+    for i, a in enumerate(items, start=1):
+        b.button(
+            text=S.BTN_PRIZE_VIEW.format(i=fa(i)),
+            callback_data=EdCb(action="aview", quiz=quiz.id, o=1, q=a.id),
+        )
+        b.button(
+            text=S.BTN_PRIZE_DEL.format(i=fa(i)), callback_data=EdCb(action="adel", quiz=quiz.id, o=1, q=a.id)
+        )
+        rows.append(2)
+    b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
+    rows.append(1)
+    b.adjust(*rows)
     return b.as_markup()

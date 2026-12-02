@@ -35,6 +35,7 @@ def connected_with(uid: int, owner_id: Any) -> Any:
         Attempt.user_id == uid,
         Attempt.owner_id == owner_id,
         Attempt.passed.is_(True),
+        Attempt.contact_shared.is_(True),
         Attempt.revoked_at.is_(None),
         Attempt.user_hidden_at.is_(None),
     )
@@ -62,6 +63,12 @@ def eligibility_conditions(
         User.onboarded_at.is_not(None),
         # An admin revoked this user's result on this quiz → no more chances on it.
         ~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id, Attempt.revoked_at.is_not(None)),
+        # Capacity: a full quiz only stays open to people who already took it (their retries).
+        or_(
+            Quiz.max_takers.is_(None),
+            Quiz.takers_count < Quiz.max_takers,
+            exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id),
+        ),
         # Blocked in either direction.
         ~exists().where(
             or_(

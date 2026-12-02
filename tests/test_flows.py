@@ -193,6 +193,15 @@ async def make_owner_quiz(sim: Sim) -> tuple[int, str]:
         return quiz.id, quiz.share_code or ""
 
 
+async def default_rewards(sim: Sim, uid: int = PLAYER) -> list[TelegramMethod[Any]]:
+    """Creation steps after the name, with the defaults: show my ID, no extra prize, unlimited."""
+    from bot.keyboards.callbacks import CreateCb
+
+    await sim.press(uid, CreateCb(action="contact", value=1).pack())
+    await sim.press(uid, CreateCb(action="prizedone").pack())
+    return await sim.press(uid, CreateCb(action="cap", value=0).pack())
+
+
 async def make_player(sim: Sim, uid: int = PLAYER, pref: str = SeePref.BOTH) -> None:
     async with sim.sm() as s, s.begin():
         s.add(
@@ -409,7 +418,8 @@ async def test_create_quiz_shows_guide_then_creates(sim: Sim) -> None:
     out = texts(await sim.send(PLAYER, S.BTN_CREATE))
     assert "هوش مصنوعی" in out and "مثال" in out and "اسم" in out
     assert out.index("مثال") < out.index("اسم")  # guide comes first, then the quiz name
-    assert "سؤال ۱" in texts(await sim.send(PLAYER, "چقدر منو می‌شناسی؟"))
+    assert "آیدی تلگرامت" in texts(await sim.send(PLAYER, "چقدر منو می‌شناسی؟"))
+    assert "سؤال ۱" in texts(await default_rewards(sim))
     await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
     out = await sim.send(PLAYER, "قرمه‌سبزی")
     assert "سؤال ۱ ذخیره شد" in texts(out)
@@ -632,6 +642,7 @@ async def test_menu_tap_mid_creation_confirms_only_with_unsaved_work(sim: Sim) -
     assert S.LEAVE_CREATE not in texts(await sim.send(PLAYER, S.BTN_ME))  # nothing typed yet: just leave
     await sim.send(PLAYER, S.BTN_CREATE)
     await sim.press(PLAYER, CreateCb(action="notitle").pack())
+    await default_rewards(sim)
     await sim.send(PLAYER, "پایتخت ایران کجاست؟")
     out = await sim.send(PLAYER, S.BTN_PLAY)
     assert S.LEAVE_CREATE in texts(out)
@@ -663,6 +674,7 @@ async def test_create_multiple_choice_question(sim: Sim) -> None:
     await make_player(sim)
     await sim.send(PLAYER, S.BTN_CREATE)
     await sim.press(PLAYER, CreateCb(action="notitle").pack())
+    await default_rewards(sim)
     out = await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
     assert CreateCb(action="mc").pack() in [cb for _, cb, _ in buttons(out)]
     out = await sim.press(PLAYER, CreateCb(action="mc").pack())
@@ -962,36 +974,129 @@ async def test_banner_and_prize_with_audit_trail(sim: Sim) -> None:
     assert S.BANNER_NEED_PHOTO in texts(await sim.send(OWNER, "این عکس نیست"))
     photo = [PhotoSize(file_id="BANNER1", file_unique_id="u1", width=640, height=360, file_size=1234)]
     assert S.ASSET_SAVED in texts(await send_media(sim, OWNER, photo=photo))
-    # Prize: first a link, then replaced by a file.
+    # Prizes: several items, any mix (a link, then a file).
     await sim.press(OWNER, ed("aset", o=1))
     await sim.send(OWNER, "https://example.com/gift")
     await sim.press(OWNER, ed("aset", o=1))
     doc = Document(file_id="PRIZEDOC", file_unique_id="u2", file_name="gift.pdf", mime_type="application/pdf")
     assert S.ASSET_SAVED in texts(await send_media(sim, OWNER, document=doc, caption="مبارکه!"))
 
-    # The card is a photo with «🎁 جایزه دارد» and the prize is delivered on a pass.
+    # The card is a photo listing the rewards, and every prize item is delivered on a pass.
     await make_player(sim)
     out = await sim.send(PLAYER, f"/start q_{code}")
     card = next(c for c in out if isinstance(c, SendPhoto))
-    assert card.photo == "BANNER1" and "جایزه دارد" in (card.caption or "")
+    assert card.photo == "BANNER1" and "آیدی تلگرام سازنده + ۲ جایزهٔ ویژه" in (card.caption or "")
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
-    assert S.PRIZE_INTRO in texts(out)
+    assert S.PRIZE_INTRO in texts(out) and "https://example.com/gift" in texts(out)
     sent = next(c for c in out if isinstance(c, SendDocument))
     assert sent.document == "PRIZEDOC" and int(sent.chat_id) == PLAYER
 
-    # Owner removes the prize: nothing is deleted, every version stays with its tag.
-    await sim.press(OWNER, ed("adel", o=1))
+    # Owner removes the link: nothing is deleted, every item stays with its tag.
+    async with sim.sm() as s:
+        link_id = (await s.execute(select(QuizAsset.id).where(QuizAsset.media == "text"))).scalar_one()
+    await sim.press(OWNER, ed("adel", o=1, q=link_id))
     async with sim.sm() as s:
         rows = (await s.execute(select(QuizAsset).order_by(QuizAsset.id))).scalars().all()
         assert [(r.kind, r.media, r.deleted_by) for r in rows] == [
             ("banner", "photo", None),
-            ("prize", "text", "replaced"),
-            ("prize", "document", "owner"),
+            ("prize", "text", "owner"),
+            ("prize", "document", None),
         ]
-    # No prize any more → no «جایزه دارد» on the card.
+    out = await sim.press(OWNER, ed("asset", o=1))
+    assert "gift.pdf" in texts(out) and "example.com" not in texts(out)
+
+
+async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
+    from aiogram.methods import SendDocument
+    from aiogram.types import Document
+    from sqlalchemy import select
+
+    from bot.db.models import Attempt, Quiz
+    from bot.keyboards.callbacks import CreateCb, EdCb
+
+    await make_player(sim, OWNER)
+    await sim.send(OWNER, S.BTN_CREATE)
+    await sim.press(OWNER, CreateCb(action="notitle").pack())
+    out = await sim.press(OWNER, CreateCb(action="contact", value=0).pack())  # anonymous
+    assert "ناشناس" in texts(out)
+    assert CreateCb(action="prizedone").pack() not in [cb for _, cb, _ in buttons(out)]  # a prize is required
+    out = await sim.press(OWNER, CreateCb(action="prizedone").pack())  # forged: still refused
+    assert S.NEED_REWARD in [getattr(c, "text", None) for c in out]
+    await sim.send(OWNER, "کد تخفیف: GAP50")  # a piece of text
+    doc = Document(file_id="GIFT", file_unique_id="g1", file_name="gift.pdf")
+    out = await send_media(sim, OWNER, document=doc)
+    assert "۲ از حداکثر" in texts(out)
+    out = await sim.press(OWNER, CreateCb(action="prizedone").pack())
+    assert "ظرفیت" in texts(out)
+    out = await sim.send(OWNER, "۱")  # capacity typed in Persian digits
+    assert "سؤال ۱" in texts(out)
+    await sim.send(OWNER, "پایتخت ایران کجاست؟")
+    await sim.send(OWNER, "تهران")
+    await sim.press(OWNER, CreateCb(action="finish").pack())
+    async with sim.sm() as s:
+        quiz = (await s.execute(select(Quiz))).scalar_one()
+        assert quiz.share_contact is False and quiz.max_takers == 1
+        quiz_id = quiz.id
+    await sim.press(OWNER, EdCb(action="publish", quiz=quiz_id).pack())
+    async with sim.sm() as s:
+        quiz = await s.get(Quiz, quiz_id)
+        assert quiz is not None and quiz.status == "active"
+        code = quiz.share_code
+
+    # The card says it's anonymous and has one place; passing gives only the prizes, no IDs swapped.
+    await make_player(sim)
     out = await sim.send(PLAYER, f"/start q_{code}")
-    card = next(c for c in out if isinstance(c, SendPhoto))
-    assert "جایزه دارد" not in (card.caption or "")
+    assert "ناشناس" in texts(out) and "فقط ۱ نفر دیگر" in texts(out)
+    out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران"])
+    to_player = texts(sent_to(out, PLAYER))
+    assert S.PASS_NO_CONTACT in to_player and "GAP50" in to_player and "the_owner" not in to_player
+    assert any(isinstance(c, SendDocument) and c.document == "GIFT" for c in out)
+    to_owner = texts(sent_to(out, OWNER))
+    assert "ناشناس" in to_owner and f"user{PLAYER}" not in to_owner
+    assert "ظرفیت کوییز" in to_owner  # capacity reached
+    async with sim.sm() as s:
+        a = (await s.execute(select(Attempt))).scalar_one()
+        assert a.passed and a.contact_shared is False
+    # Not a connection: nobody appears in «آشنایی‌ها».
+    from bot.repo import attempts as attempt_repo
+
+    async with sim.sm() as s:
+        assert await attempt_repo.unlocked_by(s, PLAYER) == []
+
+    # Full: a new person can't open it any more.
+    await make_player(sim, NEWBIE)
+    out = await sim.send(NEWBIE, f"/start q_{code}")
+    assert S.SHARED_REASONS["full"] in texts(out)
+
+    # Editor: raising the capacity (to unlimited) opens it again.
+    await sim.press(OWNER, EdCb(action="setcap", quiz=quiz_id, o=0).pack())
+    out = await sim.send(NEWBIE, f"/start q_{code}")
+    assert S.SHARED_REASONS["full"] not in texts(out)
+    # Turning the ID back on from the editor.
+    await sim.press(OWNER, EdCb(action="contact", quiz=quiz_id).pack())
+    async with sim.sm() as s:
+        quiz = await s.get(Quiz, quiz_id)
+        assert quiz is not None and quiz.share_contact is True
+
+
+async def test_anonymous_needs_a_prize_in_the_editor(sim: Sim) -> None:
+    from bot.keyboards.callbacks import EdCb
+
+    quiz_id, _ = await make_owner_quiz(sim)
+    out = await sim.press(OWNER, EdCb(action="contact", quiz=quiz_id).pack())
+    assert S.NEED_PRIZE_FOR_HIDDEN in [getattr(c, "text", None) for c in out]
+    await sim.press(OWNER, EdCb(action="aset", quiz=quiz_id, o=1).pack())
+    await sim.send(OWNER, "یک متن جایزه")
+    await sim.press(OWNER, EdCb(action="contact", quiz=quiz_id).pack())  # now allowed
+    out = await sim.press(OWNER, EdCb(action="asset", quiz=quiz_id, o=1).pack())
+    from sqlalchemy import select
+
+    from bot.db.models import QuizAsset
+
+    async with sim.sm() as s:
+        pid = (await s.execute(select(QuizAsset.id))).scalar_one()
+    out = await sim.press(OWNER, EdCb(action="adel", quiz=quiz_id, o=1, q=pid).pack())
+    assert S.CANT_REMOVE_LAST_REWARD in [getattr(c, "text", None) for c in out]
 
 
 async def test_profile_can_change_sex(sim: Sim) -> None:
@@ -1014,6 +1119,7 @@ async def test_descriptive_answer_step_explains_ai_checking(sim: Sim) -> None:
     await make_player(sim)
     await sim.send(PLAYER, S.BTN_CREATE)
     await sim.press(PLAYER, CreateCb(action="notitle").pack())
+    await default_rewards(sim)
     out = texts(await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟"))
     assert "هوش مصنوعی" in out and "مثال" in out and "قیمه هم قبول است" in out
 
@@ -1048,6 +1154,7 @@ async def test_create_can_fix_typos_in_question_answer_and_options(sim: Sim) -> 
     await make_player(sim)
     await sim.send(PLAYER, S.BTN_CREATE)
     await sim.press(PLAYER, CreateCb(action="notitle").pack())
+    await default_rewards(sim)
     out = await sim.send(PLAYER, "غذای مورد علاقه‌ام چیهه؟")
     assert S.BTN_FIX_Q in [t for t, _, _ in buttons(out)]
     # fix the question text, then carry on at the answer step

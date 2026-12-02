@@ -24,6 +24,8 @@ NAME_MAX_LEN = 32
 MIN_CHOICES, MAX_CHOICES = 2, 6
 CHOICE_MAX_LEN = 150
 TITLE_MAX_LEN = 80
+MAX_TAKERS_LIMIT = 100_000  # upper bound for a quiz's capacity
+MAX_PRIZES = 5  # prize items per quiz
 
 
 class Base(DeclarativeBase):
@@ -98,7 +100,16 @@ class Quiz(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # soft delete
     attempts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     passes_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Reward for passing: the owner's Telegram contact (on by default) and/or a prize (QuizAsset).
+    share_contact: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Capacity: how many different people may take the quiz (None = unlimited).
+    max_takers: Mapped[int | None] = mapped_column(Integer)
+    takers_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # distinct people
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    @property
+    def is_full(self) -> bool:
+        return self.max_takers is not None and self.takers_count >= self.max_takers
 
 
 class Question(Base):
@@ -163,6 +174,8 @@ class Attempt(Base):
     total: Mapped[int] = mapped_column(Integer)
     passed: Mapped[bool] = mapped_column(Boolean)
     attempt_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # Snapshot of quiz.share_contact when passed: only then are the two «connected» (contacts swapped).
+    contact_shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # revoked by an admin
     # "Remove from my connections" (soft): hidden only for the side that removed it.
     user_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

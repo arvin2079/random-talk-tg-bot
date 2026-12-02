@@ -21,6 +21,36 @@ async def current(session: AsyncSession, quiz_id: int, kind: str) -> QuizAsset |
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+async def prizes(session: AsyncSession, quiz_id: int) -> list[QuizAsset]:
+    """A quiz can have several prize items (any mix of text, links and files), in the order added."""
+    stmt = (
+        select(QuizAsset)
+        .where(
+            QuizAsset.quiz_id == quiz_id, QuizAsset.kind == AssetKind.PRIZE, QuizAsset.deleted_at.is_(None)
+        )
+        .order_by(QuizAsset.id)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def add(session: AsyncSession, quiz: Quiz, asset: QuizAsset) -> QuizAsset:
+    """Add one more item (prizes); nothing is replaced."""
+    asset.quiz_id, asset.owner_id = quiz.id, quiz.owner_id
+    session.add(asset)
+    await session.flush()
+    return asset
+
+
+async def remove_item(session: AsyncSession, quiz_id: int, asset_id: int, *, by: str) -> bool:
+    """Soft-remove one specific current item of this quiz (the row and the file stay)."""
+    asset = await session.get(QuizAsset, asset_id)
+    if asset is None or asset.quiz_id != quiz_id or asset.deleted_at is not None:
+        return False
+    asset.deleted_at, asset.deleted_by = datetime.now(UTC), by
+    await session.flush()
+    return True
+
+
 async def history(session: AsyncSession, quiz_id: int) -> list[QuizAsset]:
     """Every banner/prize the quiz ever had, newest first (admin audit)."""
     stmt = select(QuizAsset).where(QuizAsset.quiz_id == quiz_id).order_by(desc(QuizAsset.id))
