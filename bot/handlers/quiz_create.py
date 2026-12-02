@@ -20,6 +20,7 @@ from bot.keyboards.callbacks import CreateCb
 from bot.keyboards.editor import (
     correct_kb,
     create_answer_kb,
+    create_fix_q_kb,
     create_question_kb,
     options_progress_kb,
     setk_kb,
@@ -92,9 +93,20 @@ async def _start_questions(
     await ask_question_text(message, state, rs, n=1)
 
 
+# Per-question scratch data, reset whenever a new question starts.
+_FRESH: dict[str, Any] = {
+    "pending_q": None,
+    "pending_choices": None,
+    "fixing_q": None,  # step to return to after fixing the question text
+    "fix_qid": None,  # the saved question being corrected (updated in place)
+    "prev_answer": None,
+    "mode": "new",
+}
+
+
 async def ask_question_text(message: Message, state: FSMContext, rs: RuntimeSettings, *, n: int) -> None:
     await state.set_state(CreateQuiz.question)
-    await state.update_data(n=n, pending_q=None, pending_choices=None)
+    await state.update_data(n=n, **_FRESH)
     max_q = await rs.get_int("max_questions")
     await message.answer(
         S.CREATE_ASK_Q.format(n=fa(n), max=fa(max_q)), reply_markup=create_question_kb(n > 1)
@@ -112,10 +124,127 @@ async def on_question(message: Message, state: FSMContext, rs: RuntimeSettings) 
     if err:
         await message.answer(text_error(err, min_len=3, max_len=hi))
         return
-    n = int((await state.get_data()).get("n") or 1)
-    await state.update_data(pending_q=text)
+    data = await state.get_data()
+    await state.update_data(pending_q=text, fixing_q=None)
+    if data.get("fixing_q"):
+        await _return_to_step(message, state, data["fixing_q"], edit=False)
+        return
+    await _ask_answer(message, state, edit=False)
+
+
+async def _ask_answer(message: Message, state: FSMContext, *, edit: bool) -> None:
     await state.set_state(CreateQuiz.answer)
-    await message.answer(S.CREATE_ASK_ANSWER.format(n=fa(n)), reply_markup=create_answer_kb())
+    data = await state.get_data()
+    n = int(data.get("n") or 1)
+    text = S.CREATE_ASK_ANSWER.format(n=fa(n))
+    prev = data.get("prev_answer")
+    if data.get("fix_qid"):
+        text = S.CREATE_FIX_LAST.format(n=fa(n), q=escape(data.get("pending_q") or "")) + "\n\n" + text
+        if prev:
+            text += "\n\n" + S.CREATE_PREV_ANSWER.format(a=escape(prev))
+    kb = create_answer_kb(keep_answer=bool(prev))
+    if edit:
+        await message.edit_text(text, reply_markup=kb)
+    else:
+        await message.answer(text, reply_markup=kb)
+
+
+async def _return_to_step(message: Message, state: FSMContext, step: str, *, edit: bool) -> None:
+    options: list[str] = (await state.get_data()).get("pending_choices") or []
+    if step == "choices":
+        await state.set_state(CreateQuiz.choices)
+        await _show_options(message, options, edit=edit, fix_q=True)
+    elif step == "correct":
+        await _ask_correct(message, state, options, edit=edit, fix_q=True)
+    else:
+        await _ask_answer(message, state, edit=edit)
+
+
+_STEP_OF = {
+    CreateQuiz.answer.state: "answer",
+    CreateQuiz.choices.state: "choices",
+    CreateQuiz.correct.state: "correct",
+}
+
+
+@router.callback_query(CreateQuiz.answer, CreateCb.filter(F.action == "fixq"))
+@router.callback_query(CreateQuiz.choices, CreateCb.filter(F.action == "fixq"))
+@router.callback_query(CreateQuiz.correct, CreateCb.filter(F.action == "fixq"))
+async def on_fix_question(cb: CallbackQuery, state: FSMContext) -> None:
+    """Typo in the question just sent: send it again, then carry on from the same step."""
+    data = await state.get_data()
+    await cb.answer()
+    if not isinstance(cb.message, Message) or not data.get("pending_q") or data.get("mode") == "convert":
+        return
+    await state.update_data(fixing_q=_STEP_OF.get(await state.get_state() or "", "answer"))
+    await state.set_state(CreateQuiz.question)
+    await cb.message.edit_text(_fix_q_text(data), reply_markup=create_fix_q_kb())
+
+
+def _fix_q_text(data: dict[str, Any]) -> str:
+    n = int(data.get("n") or 1)
+    return S.CREATE_FIX_Q.format(n=fa(n), q=escape(data.get("pending_q") or ""))
+
+
+@router.callback_query(CreateQuiz.question, CreateCb.filter(F.action == "keepq"))
+async def on_keep_question(cb: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    await cb.answer()
+    if isinstance(cb.message, Message) and data.get("fixing_q"):
+        await state.update_data(fixing_q=None)
+        await _return_to_step(cb.message, state, data["fixing_q"], edit=True)
+
+
+@router.callback_query(CreateQuiz.question, CreateCb.filter(F.action == "fixlast"))
+async def on_fix_last(cb: CallbackQuery, state: FSMContext, user: User, session: AsyncSession) -> None:
+    """Reopen the question just saved; saving it again updates it in place (nothing is lost on leaving)."""
+    quiz = await _owned_quiz(session, state, user)
+    questions = await quiz_repo.get_questions(session, quiz.id) if quiz else []
+    await cb.answer()
+    if not isinstance(cb.message, Message) or not questions:
+        return
+    q = questions[-1]
+    await state.update_data(
+        n=len(questions),
+        pending_q=q.text,
+        pending_choices=list(q.choices) if q.choices else None,
+        fixing_q=None,
+        fix_qid=q.id,
+        prev_answer=None if q.choices else q.answer,
+        mode="new",
+    )
+    if q.choices:
+        await _ask_correct(cb.message, state, list(q.choices), edit=True, fix_q=True)
+    else:
+        await _ask_answer(cb.message, state, edit=True)
+
+
+@router.callback_query(CreateQuiz.answer, CreateCb.filter(F.action == "keepans"))
+async def on_keep_answer(
+    cb: CallbackQuery, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
+) -> None:
+    data = await state.get_data()
+    quiz = await _owned_quiz(session, state, user)
+    await cb.answer()
+    if not isinstance(cb.message, Message) or quiz is None or not data.get("prev_answer"):
+        return
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await _save_pending(session, state, quiz, data["prev_answer"], None)
+    await _after_question(cb.message, state, session, rs, quiz)
+
+
+async def _save_pending(
+    session: AsyncSession, state: FSMContext, quiz: Quiz, answer: str, choices: list[str] | None
+) -> None:
+    """Add the pending question, or update the saved one being corrected."""
+    data = await state.get_data()
+    text = data.get("pending_q") or ""
+    question = await quiz_repo.get_question(session, quiz, int(data.get("fix_qid") or 0))
+    if question is None:
+        await quiz_repo.add_question(session, quiz, text, answer, choices)
+        return
+    question.text, question.answer, question.choices = text, answer, choices
+    await session.flush()
 
 
 @router.message(CreateQuiz.answer)
@@ -136,7 +265,7 @@ async def on_answer(
         await state.clear()
         await message.answer(S.NOT_FOUND)
         return
-    await quiz_repo.add_question(session, quiz, pending, answer)
+    await _save_pending(session, state, quiz, answer, None)
     await _after_question(message, state, session, rs, quiz)
 
 
@@ -150,9 +279,9 @@ async def _after_question(
         await _finish(message, state, session, quiz, edit=False)
         return
     await state.set_state(CreateQuiz.question)
-    await state.update_data(n=n + 1, pending_q=None, pending_choices=None)
+    await state.update_data(n=n + 1, **_FRESH)
     await message.answer(
-        S.CREATE_Q_SAVED.format(n=fa(n), next=fa(n + 1)), reply_markup=create_question_kb(True)
+        S.CREATE_Q_SAVED.format(n=fa(n), next=fa(n + 1)), reply_markup=create_question_kb(True, last=n)
     )
 
 
@@ -173,7 +302,7 @@ async def start_options(
     await state.update_data(
         mode=mode, quiz_id=quiz_id, question_id=question_id, pending_choices=prefill or []
     )
-    await _show_options(message, prefill or [], edit=edit)
+    await _show_options(message, prefill or [], edit=edit, fix_q=mode == "new")
 
 
 def _options_text(options: list[str]) -> str:
@@ -191,21 +320,31 @@ def _options_text(options: list[str]) -> str:
     )
 
 
-async def _show_options(message: Message, options: list[str], *, edit: bool) -> None:
-    text, kb = _options_text(options), options_progress_kb(len(options))
+async def _show_options(
+    message: Message, options: list[str], *, edit: bool, fix_q: bool = False, note: str = ""
+) -> None:
+    text = (f"{note}\n\n" if note else "") + _options_text(options)
+    kb = options_progress_kb(len(options), fix_q=fix_q)
     if edit:
         await message.edit_text(text, reply_markup=kb)
     else:
         await message.answer(text, reply_markup=kb)
 
 
-async def _ask_correct(message: Message, state: FSMContext, options: list[str], *, edit: bool) -> None:
+async def _ask_correct(
+    message: Message, state: FSMContext, options: list[str], *, edit: bool, fix_q: bool = False
+) -> None:
     await state.set_state(CreateQuiz.correct)
+    data = await state.get_data()
     text = S.CREATE_ASK_CORRECT + "\n\n" + choices_block(options)
+    if data.get("fix_qid"):
+        n = int(data.get("n") or 1)
+        text = S.CREATE_FIX_LAST.format(n=fa(n), q=escape(data.get("pending_q") or "")) + "\n\n" + text
+    kb = correct_kb(options, fix_q=fix_q)
     if edit:
-        await message.edit_text(text, reply_markup=correct_kb(options))
+        await message.edit_text(text, reply_markup=kb)
     else:
-        await message.answer(text, reply_markup=correct_kb(options))
+        await message.answer(text, reply_markup=kb)
 
 
 @router.callback_query(CreateQuiz.answer, CreateCb.filter(F.action == "mc"))
@@ -233,7 +372,9 @@ async def on_option(message: Message, state: FSMContext) -> None:
     if not message.text:
         await message.answer(S.SEND_TEXT_ONLY)
         return
-    options: list[str] = list((await state.get_data()).get("pending_choices") or [])
+    data = await state.get_data()
+    fix_q = data.get("mode") != "convert"
+    options: list[str] = list(data.get("pending_choices") or [])
     # One option per message; several lines at once are accepted as several options.
     for line in [x for x in message.text.split("\n") if x.strip()] or [message.text]:
         if len(options) >= MAX_CHOICES:
@@ -245,33 +386,35 @@ async def on_option(message: Message, state: FSMContext) -> None:
         options.append(text)
     await state.update_data(pending_choices=options)
     if len(options) >= MAX_CHOICES:
-        await _ask_correct(message, state, options, edit=False)
+        await _ask_correct(message, state, options, edit=False, fix_q=fix_q)
         return
-    await _show_options(message, options, edit=False)
+    await _show_options(message, options, edit=False, fix_q=fix_q)
 
 
 @router.callback_query(CreateQuiz.choices, CreateCb.filter(F.action == "optdone"))
 async def on_options_done(cb: CallbackQuery, state: FSMContext) -> None:
-    options: list[str] = (await state.get_data()).get("pending_choices") or []
+    data = await state.get_data()
+    options: list[str] = data.get("pending_choices") or []
     if len(options) < MIN_CHOICES:
         await cb.answer(S.ED_MIN_OPTIONS.format(min=fa(MIN_CHOICES)), show_alert=True)
         return
     await cb.answer()
     if isinstance(cb.message, Message):
-        await _ask_correct(cb.message, state, options, edit=True)
+        await _ask_correct(cb.message, state, options, edit=True, fix_q=data.get("mode") != "convert")
 
 
 @router.callback_query(CreateQuiz.choices, CreateCb.filter(F.action == "optundo"))
 @router.callback_query(CreateQuiz.correct, CreateCb.filter(F.action == "optundo"))
 async def on_option_undo(cb: CallbackQuery, state: FSMContext) -> None:
-    options: list[str] = list((await state.get_data()).get("pending_choices") or [])
-    if options:
-        options.pop()
+    data = await state.get_data()
+    options: list[str] = list(data.get("pending_choices") or [])
+    removed = options.pop() if options else ""
     await state.update_data(pending_choices=options)
     await state.set_state(CreateQuiz.choices)
     await cb.answer()
     if isinstance(cb.message, Message):
-        await _show_options(cb.message, options, edit=True)
+        note = S.CREATE_OPTION_REMOVED.format(o=escape(removed)) if removed else ""
+        await _show_options(cb.message, options, edit=True, fix_q=data.get("mode") != "convert", note=note)
 
 
 @router.callback_query(CreateQuiz.correct, CreateCb.filter(F.action == "correct"))
@@ -303,7 +446,7 @@ async def on_correct(
     if not pending:
         return
     await cb.message.edit_text(f"{S.CREATE_ASK_CORRECT}\n\n" + S.PREVIEW_CHOICE.format(c=escape(correct)))
-    await quiz_repo.add_question(session, quiz, pending, correct, options)
+    await _save_pending(session, state, quiz, correct, options)
     await _after_question(cb.message, state, session, rs, quiz)
 
 
@@ -380,14 +523,12 @@ async def resume_create(message: Message, state: FSMContext, rs: RuntimeSettings
     n = int(data.get("n") or 1)
     if current == CreateQuiz.title.state:
         await message.answer(S.CREATE_ASK_TITLE.format(max=fa(TITLE_MAX_LEN)), reply_markup=title_kb())
+    elif current == CreateQuiz.question.state and data.get("fixing_q"):
+        await message.answer(_fix_q_text(data), reply_markup=create_fix_q_kb())
     elif current == CreateQuiz.question.state:
         await ask_question_text(message, state, rs, n=n)
-    elif current == CreateQuiz.answer.state:
-        await message.answer(S.CREATE_ASK_ANSWER.format(n=fa(n)), reply_markup=create_answer_kb())
-    elif current == CreateQuiz.choices.state:
-        await _show_options(message, data.get("pending_choices") or [], edit=False)
-    elif current == CreateQuiz.correct.state:
-        await _ask_correct(message, state, data.get("pending_choices") or [], edit=False)
+    elif current in _STEP_OF:
+        await _return_to_step(message, state, _STEP_OF[current], edit=False)
 
 
 @router.callback_query(CreateCb.filter())

@@ -12,6 +12,7 @@ class OnboardCb(CallbackData, prefix="ob"):
 
 class CreateCb(CallbackData, prefix="qc"):
     # notitle | mc (make multiple choice) | optdone | optundo | correct | finish | review | cancel
+    # fixq (fix question text) | keepq | fixlast (reopen last saved question) | keepans
     action: str
     value: int = 0
 

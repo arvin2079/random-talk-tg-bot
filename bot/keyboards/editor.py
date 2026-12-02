@@ -114,10 +114,13 @@ def back_kb(cb: EdCb, text: str = S.BTN_CANCEL) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def options_progress_kb(count: int) -> InlineKeyboardMarkup:
+def options_progress_kb(count: int, *, fix_q: bool = False) -> InlineKeyboardMarkup:
     """While adding options one by one."""
     b = InlineKeyboardBuilder()
     rows = []
+    if fix_q:
+        b.button(text=S.BTN_FIX_Q, callback_data=CreateCb(action="fixq"))
+        rows.append(1)
     if count >= MIN_CHOICES:
         b.button(text=S.BTN_OPTIONS_DONE, callback_data=CreateCb(action="optdone"))
         rows.append(1)
@@ -129,26 +132,41 @@ def options_progress_kb(count: int) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def correct_kb(options: list[str]) -> InlineKeyboardMarkup:
+def correct_kb(options: list[str], *, fix_q: bool = False) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     for i, choice in enumerate(options):
         b.button(text=choice_button(i + 1, choice), callback_data=CreateCb(action="correct", value=i))
+    if fix_q:
+        b.button(text=S.BTN_FIX_Q, callback_data=CreateCb(action="fixq"))
     b.button(text=S.BTN_OPTION_UNDO, callback_data=CreateCb(action="optundo"))
     b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
-    b.adjust(*([1] * len(options)), 2)
+    b.adjust(*([1] * len(options)), *((1,) if fix_q else ()), 2)
     return b.as_markup()
 
 
-def create_answer_kb() -> InlineKeyboardMarkup:
+def create_answer_kb(*, keep_answer: bool = False) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
+    if keep_answer:
+        b.button(text=S.BTN_KEEP_ANSWER, callback_data=CreateCb(action="keepans"))
     b.button(text=S.BTN_MAKE_MC, callback_data=CreateCb(action="mc"))
+    b.button(text=S.BTN_FIX_Q, callback_data=CreateCb(action="fixq"))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    b.adjust(*((1,) if keep_answer else ()), 2, 1)
+    return b.as_markup()
+
+
+def create_fix_q_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_KEEP_Q, callback_data=CreateCb(action="keepq"))
     b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
     return b.as_markup()
 
 
-def create_question_kb(has_questions: bool) -> InlineKeyboardMarkup:
-    """Waiting for the next question's text."""
+def create_question_kb(has_questions: bool, *, last: int = 0) -> InlineKeyboardMarkup:
+    """Waiting for the next question's text; `last` = number of the question just saved (fixable)."""
     b = InlineKeyboardBuilder()
+    if last:
+        b.button(text=S.BTN_FIX_LAST.format(n=fa(last)), callback_data=CreateCb(action="fixlast"))
     if has_questions:
         b.button(text=S.BTN_FINISH, callback_data=CreateCb(action="finish"))
         b.button(text=S.BTN_REVIEW_QUESTIONS, callback_data=CreateCb(action="review"))

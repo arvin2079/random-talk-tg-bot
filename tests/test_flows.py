@@ -1039,3 +1039,50 @@ async def test_name_step_offers_telegram_name(sim: Sim) -> None:
     async with sim.sm() as s:
         u = await s.get(User, NEWBIE)
         assert u is not None and u.display_name == f"user{NEWBIE}"
+
+
+async def test_create_can_fix_typos_in_question_answer_and_options(sim: Sim) -> None:
+    from bot.db.models import Question
+    from bot.keyboards.callbacks import CreateCb
+
+    await make_player(sim)
+    await sim.send(PLAYER, S.BTN_CREATE)
+    await sim.press(PLAYER, CreateCb(action="notitle").pack())
+    out = await sim.send(PLAYER, "غذای مورد علاقه‌ام چیهه؟")
+    assert S.BTN_FIX_Q in [t for t, _, _ in buttons(out)]
+    # fix the question text, then carry on at the answer step
+    out = await sim.press(PLAYER, CreateCb(action="fixq").pack())
+    assert "چیهه" in texts(out)
+    out = await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
+    assert "جواب درستِ" in texts(out)
+    out = await sim.send(PLAYER, "قورمه")
+    assert S.BTN_FIX_LAST.format(n="۱") in [t for t, _, _ in buttons(out)]
+    # reopen the saved question: keep the text, fix the answer → updated in place
+    out = await sim.press(PLAYER, CreateCb(action="fixlast").pack())
+    assert "قورمه" in texts(out) and S.BTN_KEEP_ANSWER in [t for t, _, _ in buttons(out)]
+    await sim.send(PLAYER, "قرمه‌سبزی")
+    # second question, multiple choice, with a wrong option fixed
+    await sim.send(PLAYER, "فصل محبوبم؟")
+    await sim.press(PLAYER, CreateCb(action="mc").pack())
+    await sim.send(PLAYER, "پاییز")
+    await sim.send(PLAYER, "زمستونن")
+    out = await sim.press(PLAYER, CreateCb(action="optundo").pack())
+    assert "زمستونن" in texts(out)
+    await sim.send(PLAYER, "زمستان")
+    await sim.press(PLAYER, CreateCb(action="optdone").pack())
+    out = await sim.press(PLAYER, CreateCb(action="fixq").pack())  # from the correct-option step
+    out = await sim.press(PLAYER, CreateCb(action="keepq").pack())
+    assert S.CREATE_ASK_CORRECT in texts(out)
+    await sim.press(PLAYER, CreateCb(action="correct", value=0).pack())
+    # reopen the MC question and pick another correct option
+    await sim.press(PLAYER, CreateCb(action="fixlast").pack())
+    await sim.press(PLAYER, CreateCb(action="correct", value=1).pack())
+    async with sim.sm() as s:
+        from sqlalchemy import select
+
+        qs = list((await s.execute(select(Question).order_by(Question.id))).scalars())
+        assert [(q.text, q.answer, q.choices) for q in qs] == [
+            ("غذای مورد علاقه‌ام چیه؟", "قرمه‌سبزی", None),
+            ("فصل محبوبم؟", "زمستان", ["پاییز", "زمستان"]),
+        ]
+        assert all(q.deleted_at is None for q in qs)
