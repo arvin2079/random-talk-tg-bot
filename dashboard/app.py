@@ -34,7 +34,7 @@ from bot.services import broadcast, moderation, stats
 from bot.services.alerts import Alerter
 from bot.services.limits import Clock
 from bot.services.required_chats import ChatError, add_chat, reset_membership_cache
-from dashboard import listing, queries
+from dashboard import iran_map, listing, queries
 from dashboard.fmt import Formatter
 from dashboard.fmt import fa as fa_digits
 from dashboard.security import LoginGuard, LoginResult, Session, SessionStore, csrf_ok, verify_password_async
@@ -299,6 +299,23 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
         return render(
             request, "sources.html", sess, rows=rows, period=period, bot=await bot_username(), nav="sources"
         )
+
+    # ------------------------------------------------------------ users by province (heat map)
+    @app.get("/map", response_class=HTMLResponse)
+    async def province_map(request: Request) -> Response:
+        sess = await auth(request)
+        period = request.query_params.get("period", "")
+        period = period if period in queries.PERIODS else ""
+        sex = request.query_params.get("sex", "")
+        sex = sex if sex in ("male", "female") else ""
+        days = queries.PERIODS.get(period)
+        since = datetime.now(UTC) - timedelta(days=days) if days else None
+        async with db()() as s:
+            stats = await queries.province_stats(s, since, sex or None)
+        return render(
+            request, "map.html", sess, stats=stats, shapes=iran_map.SHAPES, viewbox=iran_map.VIEWBOX,
+            period=period, sex=sex, nav="map",
+        )  # fmt: skip
 
     # ------------------------------------------------------------ required chats
     @app.get("/chats", response_class=HTMLResponse)

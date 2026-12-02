@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}نقشهٔ کاربران{% endblock %}
+{% block content %}
+<header class="page-head"><h1>🗺 نقشهٔ کاربران</h1><span class="muted">تعداد کاربران هر استان (حساب‌های حذف‌شده شمرده نمی‌شوند)</span></header>
+
+<form method="get" action="/map" class="toolbar">
+  <label class="field"><span>بازهٔ عضویت</span>
+    <select name="period">
+      <option value="">همه</option>
+      {% for value, text in [('1d','۲۴ ساعت'),('7d','۷ روز'),('30d','۳۰ روز'),('90d','۹۰ روز')] %}
+      <option value="{{ value }}" {{ 'selected' if period == value }}>{{ text }}</option>{% endfor %}
+    </select>
+  </label>
+  <label class="field"><span>جنسیت</span>
+    <select name="sex">
+      {% for value, text in [('','همه'),('male','آقا'),('female','خانم')] %}
+      <option value="{{ value }}" {{ 'selected' if sex == value }}>{{ text }}</option>{% endfor %}
+    </select>
+  </label>
+  <div class="toolbar-actions"><button>🔍 اعمال</button></div>
+</form>
+
+<div class="kpis">
+  <div class="kpi accent"><span>با استان مشخص</span><b>{{ stats.total|fa }}</b><small>کاربر</small></div>
+  <div class="kpi"><span>استان‌های دارای کاربر</span><b>{{ stats.covered|fa }}</b><small>از ۳۱ استان</small></div>
+  <a class="kpi" href="/users?province=none"><span>بدون استان</span><b>{{ stats.unknown|fa }}</b><small>استان را رد کرده‌اند</small></a>
+  {% if stats.rows and stats.rows[0].count %}
+  <div class="kpi"><span>بیشترین</span><b>{{ stats.rows[0].name }}</b><small>{{ stats.rows[0].count|fa }} کاربر</small></div>
+  {% endif %}
+</div>
+
+<div class="grid2 map-grid">
+  <section class="card">
+    <svg class="iran-map" viewBox="{{ viewbox }}" role="img" aria-label="نقشهٔ ایران بر اساس تعداد کاربران">
+      {% for code, (d, center) in shapes.items() %}{% set r = stats.by_code[code] %}
+      <a href="/users?province={{ code }}">
+        <path d="{{ d }}" class="lv{{ r.level }}"><title>{{ r.name }}: {{ r.count|fa }} کاربر ({{ r.share|fa }}٪)</title></path>
+      </a>{% endfor %}
+      {% for code, (d, center) in shapes.items() %}{% set r = stats.by_code[code] %}{% if r.count %}
+      <text x="{{ center[0] }}" y="{{ center[1] }}" class="map-num">{{ r.count|fa }}</text>{% endif %}{% endfor %}
+    </svg>
+    {% if stats.legend %}
+    <div class="map-legend">
+      <span><i class="lv0"></i>۰</span>
+      {% for lv, from_n in stats.legend %}<span><i class="lv{{ lv }}"></i>{{ from_n|fa }}</span>{% endfor %}
+    </div>
+    {% else %}<p class="empty">هنوز کاربری با استان مشخص نیست.</p>{% endif %}
+    <p class="muted map-note">رنگ‌ها از کمترین تا بیشترین؛ عدد هر رنگ یعنی «از این تعداد به بالا». روی هر استان بزن تا کاربرانش را ببینی. مرزها: geoBoundaries / OpenStreetMap (ODbL).</p>
+  </section>
+
+  <section class="card">
+    <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>#</th><th>استان</th><th>کاربر</th><th>سهم</th></tr></thead>
+      <tbody>
+      {% for r in stats.rows %}
+      <tr class="{{ 'muted' if not r.count }}">
+        <td>{{ loop.index|fa }}</td>
+        <td class="nowrap"><i class="swatch lv{{ r.level }}"></i> <a href="/users?province={{ r.code }}">{{ r.name }}</a></td>
+        <td><b>{{ r.count|fa }}</b></td>
+        <td class="nowrap"><span class="bar"><span style="width: {{ (100 * r.count / stats.top) if stats.top else 0 }}%"></span></span> {{ r.share|fa }}٪</td>
+      </tr>{% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

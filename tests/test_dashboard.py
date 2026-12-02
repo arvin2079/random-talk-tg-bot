@@ -32,9 +32,9 @@ async def client(tmp_path: Any) -> AsyncIterator[httpx.AsyncClient]:
     async with sm() as s, s.begin():
         s.add_all(
             [
-                User(id=1, username="owner_one", first_name="Sara", sex="female", bio="عاشق کتاب", onboarded_at=now, display_name="سارا جون", source="src:insta1"),
-                User(id=2, username="player_two", first_name="Ali", sex="male", bio="=HYPERLINK(\"x\")", onboarded_at=now),
-                User(id=3, username="evil", first_name="<script>alert(1)</script>", sex="male", bio="100% real", onboarded_at=now, is_banned=True),
+                User(id=1, username="owner_one", first_name="Sara", sex="female", bio="عاشق کتاب", onboarded_at=now, display_name="سارا جون", source="src:insta1", province="thr"),
+                User(id=2, username="player_two", first_name="Ali", sex="male", bio="=HYPERLINK(\"x\")", onboarded_at=now, province="thr"),
+                User(id=3, username="evil", first_name="<script>alert(1)</script>", sex="male", bio="100% real", onboarded_at=now, is_banned=True, province="isf"),
             ]
         )  # fmt: skip
         await s.flush()
@@ -88,7 +88,7 @@ async def test_all_pages_render(client: httpx.AsyncClient) -> None:
     await login(client)
     for path in (
         "/", "/users", "/quizzes", "/attempts", "/attempts?result=passed", "/reports", "/chats",
-        "/settings", "/broadcast", "/users/1", "/users/3", "/quizzes/1", "/sources", "/sources?period=7d",
+        "/settings", "/broadcast", "/users/1", "/users/3", "/quizzes/1", "/sources", "/sources?period=7d", "/map", "/map?sex=female&period=30d",
     ):  # fmt: skip
         r = await client.get(path)
         assert r.status_code == 200, (path, r.text[:300])
@@ -177,3 +177,14 @@ async def test_quiz_page_keeps_deleted_prizes_and_admin_can_remove(client: httpx
     assert "حذف‌شده (مدیر)" in (await client.get("/quizzes/1")).text
     assert (await client.get("/assets/1")).status_code == 404  # a text prize has no file to stream
     assert (await client.post("/assets/2/remove", data={"csrf": "bad"})).status_code == 303  # CSRF → login
+
+
+async def test_province_map(client: httpx.AsyncClient) -> None:
+    await login(client)
+    html = (await client.get("/map")).text
+    assert html.count("<path ") == 31  # every province drawn
+    assert "تهران: ۲ کاربر" in html and "اصفهان: ۱ کاربر" in html and "یزد: ۰ کاربر" in html
+    assert 'class="lv5"' in html and 'href="/users?province=thr"' in html
+    female = (await client.get("/map?sex=female")).text
+    assert "تهران: ۱ کاربر" in female and "اصفهان: ۰ کاربر" in female
+    assert (await client.get("/map?sex=robot&period=x")).status_code == 200  # bad filters ignored

@@ -1,5 +1,6 @@
 """Read-side queries for the admin dashboard (lists with search/filter/sort, details, activity)."""
 
+import math
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -437,3 +438,36 @@ async def source_stats(session: AsyncSession, since: datetime | None) -> list[di
         n = d["joined"] or 1
         d["rates"] = {k: round(100 * d[k] / n) for k in ("onboarded", "made", "played", "passed", "returned")}
     return out
+
+
+MAP_LEVELS = 5
+
+
+async def province_stats(session: AsyncSession, since: datetime | None, sex: str | None) -> dict[str, Any]:
+    """Users per province for the heat map (deleted accounts left out). Colour level 0..5 uses a
+    square-root scale so a big province (Tehran) doesn't wash out every other one."""
+    stmt = select(User.province, func.count()).where(User.deleted_at.is_(None)).group_by(User.province)
+    if since is not None:
+        stmt = stmt.where(User.created_at >= since)
+    if sex in ("male", "female"):
+        stmt = stmt.where(User.sex == sex)
+    counts: dict[str | None, int] = {p: n for p, n in (await session.execute(stmt)).all()}
+    unknown = sum(n for p, n in counts.items() if p not in PROVINCES)
+    known = {code: counts.get(code, 0) for code in PROVINCES}
+    total = sum(known.values())
+    top = max(known.values(), default=0)
+
+    def level(n: int) -> int:
+        return 0 if n == 0 or top == 0 else max(1, math.ceil(MAP_LEVELS * math.sqrt(n / top) - 1e-9))
+
+    rows = [
+        {"code": c, "name": PROVINCES[c], "count": n, "level": level(n),
+         "share": round(100 * n / total, 1) if total else 0.0}
+        for c, n in sorted(known.items(), key=lambda kv: (-kv[1], PROVINCES[kv[0]]))
+    ]  # fmt: skip
+    # Legend: the smallest count that reaches each level.
+    legend = [
+        (lv, max(1, math.floor(top * ((lv - 1) / MAP_LEVELS) ** 2) + 1)) for lv in range(1, MAP_LEVELS + 1)
+    ] if top else []  # fmt: skip
+    return {"rows": rows, "by_code": {r["code"]: r for r in rows}, "total": total, "unknown": unknown,
+            "top": top, "legend": legend, "covered": sum(1 for r in rows if r["count"])}  # fmt: skip
