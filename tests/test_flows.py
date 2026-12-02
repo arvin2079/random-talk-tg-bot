@@ -1016,3 +1016,26 @@ async def test_descriptive_answer_step_explains_ai_checking(sim: Sim) -> None:
     await sim.press(PLAYER, CreateCb(action="notitle").pack())
     out = texts(await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟"))
     assert "هوش مصنوعی" in out and "مثال" in out and "قیمه هم قبول است" in out
+
+
+async def test_pass_gives_message_buttons_to_both_sides(sim: Sim) -> None:
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    await sim.send(PLAYER, f"/start q_{code}")
+    calls = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
+    to_player = [url for _, _, url in buttons(sent_to(calls, PLAYER)) if url]
+    to_owner = [url for _, _, url in buttons(sent_to(calls, OWNER)) if url]
+    assert "https://t.me/the_owner" in to_player  # «💬 پیام دادن» opens the owner's chat
+    assert f"https://t.me/user{PLAYER}" in to_owner  # and the owner can message the player
+
+
+async def test_name_step_offers_telegram_name(sim: Sim) -> None:
+    await sim.send(NEWBIE, "/start")
+    await sim.press(NEWBIE, OnboardCb(action="sex", value="male").pack())
+    out = await sim.press(NEWBIE, OnboardCb(action="prov", value="skip").pack())
+    assert S.BTN_USE_TG_NAME.format(name=f"user{NEWBIE}") in [t for t, _, _ in buttons(out)]
+    out = await sim.press(NEWBIE, OnboardCb(action="name", value="tg").pack())
+    assert "پیام برای دیگران" in texts(out)  # moved on to the next step
+    async with sim.sm() as s:
+        u = await s.get(User, NEWBIE)
+        assert u is not None and u.display_name == f"user{NEWBIE}"

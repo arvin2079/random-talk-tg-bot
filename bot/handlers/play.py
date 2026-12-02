@@ -847,6 +847,17 @@ async def score_answers(judge: Judge, questions: list[Question], answers: list[s
     return [bool(v) for v in verdicts]
 
 
+async def send_contact(bot: Bot, chat_id: int, text: str, peer: User) -> None:
+    """A contact card with «💬 پیام دادن». A tg://user link (no username) can be refused because of the
+    person's privacy settings; then the card is sent without that button (the card's text link stays)."""
+    try:
+        await bot.send_message(
+            chat_id, text, reply_markup=peer_kb(peer.id, username=peer.username, chat=True)
+        )
+    except TelegramBadRequest:
+        await bot.send_message(chat_id, text, reply_markup=peer_kb(peer.id))
+
+
 async def finish_attempt(
     message: Message,
     state: FSMContext,
@@ -943,7 +954,7 @@ async def finish_attempt(
             return
 
         await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, k=k))
-        await message.answer(contact_card(owner), reply_markup=peer_kb(owner.id))
+        await send_contact(bot, message.chat.id, contact_card(owner), owner)
         prize = await asset_repo.current(session, quiz.id, AssetKind.PRIZE)
         if prize is not None:
             try:
@@ -953,10 +964,11 @@ async def finish_attempt(
                 log.exception("failed to deliver the prize of quiz %s", quiz.id)
         await message.answer("👇", reply_markup=play_next_kb())
         try:
-            await bot.send_message(
+            await send_contact(
+                bot,
                 owner.id,
                 S.OWNER_NOTIFY.format(quiz_id=fa(quiz.id), c=fa(correct), n=n) + contact_card(user),
-                reply_markup=peer_kb(user.id),
+                user,
             )
         except TelegramForbiddenError:
             await session.execute(update(User).where(User.id == owner.id).values(bot_blocked=True))

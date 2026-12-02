@@ -53,7 +53,7 @@ class PeerCb(CallbackData, prefix="pr"):
 
 
 class ProfileCb(CallbackData, prefix="pf"):
-    action: str  # bio | name | nameskip | sex | setsex | pref | setpref | prov | setprov | cprov | seeprov | delete | delok | back
+    action: str  # bio | name | nameskip | nametg | sex | setsex | pref | setpref | prov | setprov | cprov | seeprov | delete | delok | back
     value: str = ""
 
 

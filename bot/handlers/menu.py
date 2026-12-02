@@ -346,7 +346,7 @@ async def _complete_profile(message: Message, state: FSMContext, user: User) -> 
         return
     from bot.handlers.profile import ask_name  # local import: profile imports from this module
 
-    await ask_name(message, state, complete=True)
+    await ask_name(message, state, user, complete=True)
 
 
 def provinces_label(codes: object) -> str:

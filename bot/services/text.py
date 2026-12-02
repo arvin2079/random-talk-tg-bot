@@ -55,6 +55,12 @@ def validate_text(
     return text, None
 
 
+def telegram_name(first_name: str | None, max_len: int) -> str | None:
+    """The user's Telegram first name if it is a valid display name (else None: no one-tap button)."""
+    name, err = validate_name(first_name, max_len=max_len)
+    return None if err else name
+
+
 def validate_name(raw: str | None, *, max_len: int) -> tuple[str, TextError | None]:
     """An optional display name: one line, no links or @mentions."""
     text, err = validate_text((raw or "").replace("\n", " "), min_len=1, max_len=max_len, forbid_links=True)

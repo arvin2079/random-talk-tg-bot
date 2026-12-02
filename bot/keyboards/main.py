@@ -15,12 +15,6 @@ def profile_incomplete(user: User | None) -> bool:
     return user is not None and (user.province is None or user.display_name is None)
 
 
-def skip_kb(cb: OnboardCb | ProfileCb) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text=S.BTN_SKIP_STEP, callback_data=cb)
-    return b.as_markup()
-
-
 def main_menu(user: User | None = None) -> ReplyKeyboardMarkup:
     """The persistent menu: the two main actions + the «👤 من» hub; «complete profile» on top while
     optional info is missing."""
@@ -104,10 +98,28 @@ def pref_kb(cb_factory: type[OnboardCb] | type[ProfileCb] = OnboardCb) -> Inline
     return b.as_markup()
 
 
-def peer_kb(user_id: int) -> InlineKeyboardMarkup:
+def peer_kb(user_id: int, *, username: str | None = None, chat: bool = False) -> InlineKeyboardMarkup:
+    """Block/report, plus (chat=True) «💬 پیام دادن» that opens the person's Telegram chat directly:
+    t.me/<username>, or tg://user?id=… when they have no username (may be refused by their privacy)."""
     b = InlineKeyboardBuilder()
+    if chat:
+        url = f"https://t.me/{username}" if username else f"tg://user?id={int(user_id)}"
+        b.button(text=S.BTN_MESSAGE, url=url)
     b.button(text=S.BTN_BLOCK, callback_data=PeerCb(action="block", user_id=user_id))
     b.button(text=S.BTN_REPORT, callback_data=PeerCb(action="report", user_id=user_id))
+    b.adjust(*((1,) if chat else ()), 2)
+    return b.as_markup()
+
+
+def name_step_kb(
+    skip: OnboardCb | ProfileCb, use_tg: OnboardCb | ProfileCb, tg_name: str | None
+) -> InlineKeyboardMarkup:
+    """The optional name step: one tap to use the Telegram name (if it's usable), or skip."""
+    b = InlineKeyboardBuilder()
+    if tg_name:
+        b.button(text=S.BTN_USE_TG_NAME.format(name=tg_name), callback_data=use_tg)
+    b.button(text=S.BTN_SKIP_STEP, callback_data=skip)
+    b.adjust(1)
     return b.as_markup()
 
 

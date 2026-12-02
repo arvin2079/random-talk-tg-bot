@@ -11,12 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot import strings_fa as S
 from bot.db.models import NAME_MAX_LEN, SeePref, Sex, User
 from bot.keyboards.callbacks import OnboardCb
-from bot.keyboards.main import main_menu, province_kb, sex_kb, skip_kb
+from bot.keyboards.main import main_menu, name_step_kb, province_kb, sex_kb
 from bot.provinces import PROVINCES
 from bot.repo.settings import RuntimeSettings
 from bot.services.limits import Limits
 from bot.services.referral import credit_referral
-from bot.services.text import validate_name, validate_text
+from bot.services.text import telegram_name, validate_name, validate_text
 from bot.states import Onboarding
 from bot.views import fa, text_error
 
@@ -31,9 +31,13 @@ async def _ask_bio(message: Message, rs: RuntimeSettings, *, edit: bool) -> None
         await message.answer(text)
 
 
-async def _ask_name(message: Message, *, edit: bool) -> None:
+async def _ask_name(message: Message, user: User, *, edit: bool) -> None:
     text = S.ASK_NAME.format(max=fa(NAME_MAX_LEN))
-    kb = skip_kb(OnboardCb(action="name", value="skip"))
+    kb = name_step_kb(
+        OnboardCb(action="name", value="skip"),
+        OnboardCb(action="name", value="tg"),
+        telegram_name(user.first_name, NAME_MAX_LEN),
+    )
     if edit:
         await message.edit_text(text, reply_markup=kb)
     else:
@@ -58,7 +62,7 @@ async def start_onboarding(message: Message, state: FSMContext, user: User, rs: 
         await message.answer(S.ASK_PROVINCE, reply_markup=_province_step_kb())
     elif user.display_name is None:
         await state.set_state(Onboarding.name)
-        await _ask_name(message, edit=False)
+        await _ask_name(message, user, edit=False)
     else:
         await state.set_state(Onboarding.bio)
         await _ask_bio(message, rs, edit=False)
@@ -93,7 +97,7 @@ async def on_province(
         return
     if user.display_name is None:
         await state.set_state(Onboarding.name)
-        await _ask_name(cb.message, edit=True)
+        await _ask_name(cb.message, user, edit=True)
     else:
         await state.set_state(Onboarding.bio)
         await _ask_bio(cb.message, rs, edit=True)
@@ -111,7 +115,12 @@ async def on_name(message: Message, state: FSMContext, user: User, rs: RuntimeSe
 
 
 @router.callback_query(Onboarding.name, OnboardCb.filter(F.action == "name"))
-async def on_name_skip(cb: CallbackQuery, state: FSMContext, rs: RuntimeSettings) -> None:
+async def on_name_skip(
+    cb: CallbackQuery, callback_data: OnboardCb, state: FSMContext, user: User, rs: RuntimeSettings
+) -> None:
+    """«⏭ رد کردن», or «👤 همان اسم تلگرامم» (the name is re-read from the DB, not the button)."""
+    if callback_data.value == "tg":
+        user.display_name = telegram_name(user.first_name, NAME_MAX_LEN) or user.display_name
     await state.set_state(Onboarding.bio)
     await cb.answer()
     if isinstance(cb.message, Message):

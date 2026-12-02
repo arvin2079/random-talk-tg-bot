@@ -16,19 +16,19 @@ from bot.keyboards.main import (
     cancel_kb,
     confirm_delete_account_kb,
     main_menu,
+    name_step_kb,
     pref_kb,
     profile_incomplete,
     profile_kb,
     profile_sex_kb,
     province_kb,
-    skip_kb,
 )
 from bot.provinces import PROVINCES, clean_selection
 from bot.repo.settings import RuntimeSettings
 from bot.repo.users import delete_account
 from bot.services import panel
 from bot.services.limits import Limits
-from bot.services.text import validate_name, validate_text
+from bot.services.text import telegram_name, validate_name, validate_text
 from bot.states import ProfileEdit
 from bot.views import fa, text_error
 
@@ -95,14 +95,35 @@ async def on_bio(
     await _done_show_profile(message, state, user, session, rs, limits, redis, S.BIO_UPDATED)
 
 
-async def ask_name(target: Message, state: FSMContext, *, complete: bool = True) -> None:
-    """The name step of «✨ تکمیل پروفایل» (offers a skip, ends with the new menu)."""
+async def ask_name(target: Message, state: FSMContext, user: User, *, complete: bool = True) -> None:
+    """The name step of «✨ تکمیل پروفایل» (one tap for the Telegram name, or skip)."""
     await state.set_state(ProfileEdit.name)
     await state.update_data(complete=True, prompt_id=None)
     await target.answer(
         S.COMPLETE_PROFILE_NAME.format(max=fa(NAME_MAX_LEN)),
-        reply_markup=skip_kb(ProfileCb(action="nameskip")),
+        reply_markup=name_step_kb(
+            ProfileCb(action="nameskip"),
+            ProfileCb(action="nametg"),
+            telegram_name(user.first_name, NAME_MAX_LEN),
+        ),
     )
+
+
+@router.callback_query(ProfileCb.filter(F.action == "nametg"))
+async def cb_name_tg(cb: CallbackQuery, state: FSMContext, user: User) -> None:
+    name = telegram_name(user.first_name, NAME_MAX_LEN)
+    if await state.get_state() == ProfileEdit.name.state:
+        await state.clear()
+    if not name:
+        await cb.answer(S.NOT_FOUND)
+        return
+    was_incomplete = profile_incomplete(user)
+    user.display_name = name
+    await cb.answer(S.NAME_UPDATED)
+    if isinstance(cb.message, Message):
+        await cb.message.edit_reply_markup(reply_markup=None)
+        if was_incomplete and not profile_incomplete(user):
+            await cb.message.answer(S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user))
 
 
 @router.callback_query(ProfileCb.filter(F.action == "name"))
@@ -289,7 +310,7 @@ async def cb_complete_province(
         return
     if isinstance(cb.message, Message):
         if user.display_name is None:
-            await ask_name(cb.message, state, complete=True)
+            await ask_name(cb.message, state, user, complete=True)
         elif not profile_incomplete(user):
             await cb.message.answer(
                 S.COMPLETE_PROFILE_DONE, reply_markup=main_menu(user)

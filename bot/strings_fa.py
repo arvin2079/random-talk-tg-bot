@@ -92,6 +92,7 @@ ASK_PROVINCE = (
     "2️⃣ در کدام استان زندگی می‌کنی؟ 📍\n<i>(اختیاری؛ می‌توانی رد کنی و بعداً از پروفایل تنظیمش کنی)</i>"
 )
 BTN_SKIP_STEP = "⏭ رد کردن"
+BTN_USE_TG_NAME = "👤 همان اسم تلگرامم: {name}"
 ASK_NAME = (
     "3️⃣ دوست داری با چه اسمی شناخته شوی؟ ✍️\n"
     "این اسم فقط وقتی با کسی آشنا شوی، کنار آیدی‌ات به او نشان داده می‌شود.\n"
@@ -428,6 +429,7 @@ CONTACT_NAME = " • {name}"
 NO_USERNAME_CONTACT = '<a href="tg://user?id={id}">{name}</a> <i>(بدون نام کاربری)</i>'
 
 # ---------- peer actions ----------
+BTN_MESSAGE = "💬 پیام دادن"
 BTN_BLOCK = "🚫 بلاک"
 BTN_REPORT = "⚠️ گزارش"
 REPORT_REASONS = {
