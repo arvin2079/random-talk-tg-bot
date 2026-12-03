@@ -5,7 +5,31 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.db.models import Question, Quiz, QuizStatus, User
+from bot.db.models import QUIZ_ID_FILL, QUIZ_ID_MAX, QUIZ_ID_MIN, Question, Quiz, QuizStatus, User
+
+
+def quiz_id_ceiling(count: int) -> int:
+    """The top of the random-id range for `count` existing quizzes: 999_999, then one more digit
+    each time the range would be more than 1/QUIZ_ID_FILL full."""
+    top = QUIZ_ID_MAX
+    while (count + 1) * QUIZ_ID_FILL > top - QUIZ_ID_MIN:
+        top = top * 10 + 9
+    return top
+
+
+async def new_quiz_id(session: AsyncSession) -> int:
+    """A random, unused quiz id: ids are shown to users and mustn't give away the count or the order.
+    The range is kept at most ~10% full, so each try finds a free id with ≥90% chance; after a few
+    unlucky tries it widens anyway, so this never loops for long."""
+    count = int((await session.execute(select(func.count()).select_from(Quiz))).scalar_one())
+    top = quiz_id_ceiling(count)
+    for attempt in range(64):
+        if attempt and attempt % 8 == 0:
+            top = top * 10 + 9
+        candidate = QUIZ_ID_MIN + secrets.randbelow(top - QUIZ_ID_MIN + 1)
+        if await session.get(Quiz, candidate) is None:
+            return candidate
+    raise RuntimeError("could not find a free quiz id")
 
 
 def new_share_code() -> str:
@@ -39,6 +63,7 @@ async def create_quiz(
     if not items or not 1 <= min_correct <= len(items):
         raise ValueError("invalid quiz")
     quiz = Quiz(
+        id=await new_quiz_id(session),
         owner_id=owner_id,
         min_correct=min_correct,
         question_count=len(items),
@@ -90,6 +115,7 @@ async def get_questions(session: AsyncSession, quiz_id: int) -> list[Question]:
 # ---------------------------------------------------------------- editing (drafts and published quizzes)
 async def create_draft(session: AsyncSession, owner_id: int, title: str | None) -> Quiz:
     quiz = Quiz(
+        id=await new_quiz_id(session),
         owner_id=owner_id,
         title=title,
         min_correct=1,

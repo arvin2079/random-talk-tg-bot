@@ -24,6 +24,11 @@ NAME_MAX_LEN = 32
 MIN_CHOICES, MAX_CHOICES = 2, 6
 CHOICE_MAX_LEN = 150
 TITLE_MAX_LEN = 80
+# Random quiz ids start at 4 digits. The range starts at 4–6 digits and gets one more digit whenever
+# it would be over 10% full, so a free id is always found within a few tries, whatever the count
+# (BIGINT allows up to 19 digits).
+QUIZ_ID_MIN, QUIZ_ID_MAX = 1_000, 999_999
+QUIZ_ID_FILL = 10  # keep the range at least this many times bigger than the number of quizzes
 MAX_TAKERS_LIMIT = 100_000  # upper bound for a quiz's capacity
 MAX_PRIZES = 5  # prize items per quiz
 
@@ -93,7 +98,9 @@ class User(Base):
 class Quiz(Base):
     __tablename__ = "quizzes"
 
-    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    # Random (QUIZ_ID_MIN..QUIZ_ID_MAX), not a sequence: shown to users, so it mustn't reveal how many
+    # quizzes exist or which came first. Set by repo.quizzes.new_quiz_id().
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=False)
     owner_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     title: Mapped[str | None] = mapped_column(String(TITLE_MAX_LEN))  # optional name given by the owner
     # Optional message shown on this quiz's card before someone starts it (replaces the old per-user
@@ -127,7 +134,9 @@ class Question(Base):
     __tablename__ = "questions"
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    quiz_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), index=True)
+    quiz_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE", onupdate="CASCADE"), index=True
+    )
     position: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)  # free-text reference answer, or the correct choice's text
@@ -148,7 +157,9 @@ class QuizAsset(Base):
     __tablename__ = "quiz_assets"
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    quiz_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), index=True)
+    quiz_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE", onupdate="CASCADE"), index=True
+    )
     owner_id: Mapped[int] = mapped_column(BigInteger, index=True)
     kind: Mapped[str] = mapped_column(String(8))
     media: Mapped[str] = mapped_column(
@@ -176,7 +187,9 @@ class Attempt(Base):
     )
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
-    quiz_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"))
+    quiz_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE", onupdate="CASCADE")
+    )
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     owner_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     answers: Mapped[list[str] | None] = mapped_column(JSON)
@@ -209,7 +222,7 @@ class Bookmark(Base):
 
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     quiz_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), primary_key=True
+        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE", onupdate="CASCADE"), primary_key=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # soft delete
@@ -220,7 +233,7 @@ class Skip(Base):
 
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     quiz_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE"), primary_key=True
+        BigInteger, ForeignKey("quizzes.id", ondelete="CASCADE", onupdate="CASCADE"), primary_key=True
     )
     skipped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

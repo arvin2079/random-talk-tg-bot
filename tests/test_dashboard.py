@@ -4,6 +4,7 @@ import re
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -38,7 +39,9 @@ async def client(tmp_path: Any) -> AsyncIterator[httpx.AsyncClient]:
             ]
         )  # fmt: skip
         await s.flush()
-        q = await quiz_repo.create_quiz(s, 1, [("پایتخت؟", "تهران"), ("رنگ؟", "آبی")], 1)
+        # Quiz ids are random in production; the seed pins one so the pages below have a known URL.
+        with patch.object(quiz_repo, "new_quiz_id", AsyncMock(return_value=1)):
+            q = await quiz_repo.create_quiz(s, 1, [("پایتخت؟", "تهران"), ("رنگ؟", "آبی")], 1)
         s.add_all(
             [
                 Attempt(quiz_id=q.id, user_id=2, owner_id=1, answers=["تهران", "قرمز"], verdicts=[True, False],

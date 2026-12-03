@@ -1434,3 +1434,27 @@ async def test_admin_limit_override_applies_to_that_user_only(sim: Sim) -> None:
         player = await s.get(U, PLAYER)
         assert await rs.user_int(player, "max_active_quizzes") == 7
         assert await rs.user_int(player, "max_questions") == await rs.get_int("max_questions")
+
+
+async def test_quiz_ids_are_random_and_not_sequential(sim: Sim) -> None:
+    from bot.db.models import QUIZ_ID_MAX, QUIZ_ID_MIN
+
+    async with sim.sm() as s, s.begin():
+        s.add(User(id=OWNER, first_name="O", sex="female", onboarded_at=datetime.now(UTC)))
+        await s.flush()
+        ids = [(await quiz_repo.create_quiz(s, OWNER, [(f"سؤال {i}؟", "جواب")], 1)).id for i in range(8)]
+    assert all(QUIZ_ID_MIN <= i <= QUIZ_ID_MAX for i in ids)  # at least 4 digits
+    assert len(set(ids)) == 8
+    assert ids != sorted(ids) or ids != list(range(ids[0], ids[0] + 8))  # not a running sequence
+
+
+def test_quiz_id_range_grows_before_it_fills_up() -> None:
+    from bot.repo.quizzes import quiz_id_ceiling
+
+    assert quiz_id_ceiling(0) == 999_999  # 4–6 digits while there are few quizzes
+    assert quiz_id_ceiling(99_000) == 999_999
+    assert quiz_id_ceiling(100_000) == 9_999_999  # one more digit before 10% full
+    assert quiz_id_ceiling(50_000_000) == 999_999_999
+    for n in (0, 10**5, 10**7, 10**9):
+        assert quiz_id_ceiling(n) - 1_000 >= (n + 1) * 10  # always ≥10x room
+        assert quiz_id_ceiling(n) < 2**63  # fits BIGINT
