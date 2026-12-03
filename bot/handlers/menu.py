@@ -6,6 +6,7 @@ always win over in-progress flows; leaving a flow that would lose work asks for 
 """
 
 import contextlib
+import logging
 from collections.abc import Sequence
 from html import escape
 
@@ -43,6 +44,7 @@ from bot.services.limits import Limits
 from bot.views import contact, fa
 
 router = Router(name="menu")
+log = logging.getLogger(__name__)
 
 ACTIONS = {
     S.BTN_PLAY: "play",
@@ -263,8 +265,19 @@ async def cb_hub(
             )
         elif action == "create" and await _guard(msg, state, "create"):
             await begin_create(msg, state, user, session, rs)
-    except TelegramBadRequest:
-        pass  # «message is not modified» (e.g. a double tap)
+    except TelegramBadRequest as e:
+        if "message is not modified" in str(e):
+            return  # a double tap
+        # The hub message can't be edited (deleted, too old, …): show the screen as a new message.
+        log.warning("hub edit failed (%s): sending %s as a new message", e, action)
+        sent: Message | None
+        if action == "home":
+            sent = await msg.answer(await hub_text(user, session, rs, limits), reply_markup=hub_kb())
+        elif action in SECTIONS:
+            sent = await show_section(action, msg, user, session, rs, limits, bot, edit=False)
+        else:
+            return
+        await panel.replace(redis, user.id, sent)
 
 
 # ---------------------------------------------------------------- connections

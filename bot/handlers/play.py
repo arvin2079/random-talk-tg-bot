@@ -1050,12 +1050,16 @@ async def finish_attempt(
                 await status.edit_text(text + S.RESULT_FAIL_NONE, reply_markup=play_next_kb())
             return
 
-        await status.edit_text(S.RESULT_PASS.format(c=fa(correct), n=n, k=k))
+        # The result goes out as one new message with the ID in it (not an edit of «⏳…», which some
+        # clients show late), so the contact is never in a separate message that can be missed.
+        with contextlib.suppress(TelegramBadRequest):
+            await status.delete()
+        result = S.RESULT_PASS.format(c=fa(correct), n=n, k=k)
         anonymous = not quiz.share_contact
         if anonymous:
-            await message.answer(S.PASS_NO_CONTACT)
+            await message.answer(result + "\n\n" + S.PASS_NO_CONTACT)
         else:
-            await send_contact(bot, message.chat.id, contact_card(owner), owner)
+            await send_contact(bot, message.chat.id, result + "\n" + contact_card(owner), owner)
         prizes = await asset_repo.prizes(session, quiz.id)
         if prizes:
             try:
@@ -1065,7 +1069,7 @@ async def finish_attempt(
                     await send_asset(bot, message.chat.id, prize)
             except Exception:
                 log.exception("failed to deliver the prize of quiz %s", quiz.id)
-        await message.answer("👇", reply_markup=play_next_kb())
+        await message.answer(S.PASS_NEXT_ANON if anonymous else S.PASS_NEXT, reply_markup=play_next_kb())
         try:
             if anonymous:  # nobody's ID is swapped: the owner only hears that someone passed
                 await bot.send_message(
