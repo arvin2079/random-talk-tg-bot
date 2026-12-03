@@ -80,6 +80,29 @@ async def for_quiz(session: AsyncSession, quiz_id: int) -> list[tuple[Attempt, U
     return [(r[0], r[1]) for r in (await session.execute(stmt)).all()]
 
 
+async def of_quiz(session: AsyncSession, quiz_id: int, limit: int = 5000) -> list[tuple[Attempt, User]]:
+    """Attempts on a quiz with the answering user, newest first (the creator's insights)."""
+    stmt = (
+        select(Attempt, User)
+        .join(User, User.id == Attempt.user_id)
+        .where(Attempt.quiz_id == quiz_id)
+        .order_by(desc(Attempt.created_at), desc(Attempt.id))
+        .limit(limit)
+    )
+    return [(r[0], r[1]) for r in (await session.execute(stmt)).all()]
+
+
+async def get_on_quiz(session: AsyncSession, quiz_id: int, attempt_id: int) -> tuple[Attempt, User] | None:
+    row = (
+        await session.execute(
+            select(Attempt, User)
+            .join(User, User.id == Attempt.user_id)
+            .where(Attempt.id == attempt_id, Attempt.quiz_id == quiz_id)
+        )
+    ).first()
+    return (row[0], row[1]) if row else None
+
+
 async def by_user(session: AsyncSession, user_id: int, limit: int = 100) -> list[Attempt]:
     """Quizzes this user answered (admin view)."""
     stmt = select(Attempt).where(Attempt.user_id == user_id).order_by(desc(Attempt.created_at)).limit(limit)

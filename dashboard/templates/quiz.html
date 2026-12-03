@@ -17,7 +17,7 @@
     <dl class="kv">
       <dt>حد قبولی</dt><dd>{{ quiz.min_correct|fa }} از {{ quiz.question_count|fa }}</dd>
       <dt>آیدی سازنده</dt><dd>{{ '👤 به قبول‌شده‌ها نشان داده می‌شود' if quiz.share_contact else '🕶 ناشناس (فقط جایزه)' }}</dd>
-      <dt>ظرفیت</dt><dd>{% if quiz.max_takers is none %}نامحدود ({{ quiz.takers_count|fa }} نفر){% else %}{{ quiz.takers_count|fa }} از {{ quiz.max_takers|fa }} نفر{% if quiz.takers_count >= quiz.max_takers %} — <b>پر شده</b>{% endif %}{% endif %}</dd>
+      <dt>ظرفیت قبولی</dt><dd>{% if quiz.pass_limit is none %}نامحدود{% else %}{{ quiz.round_passes|fa }} از {{ quiz.pass_limit|fa }} قبولی در این دور{% if quiz.round_passes >= quiz.pass_limit %} — <b>پر شده</b>{% endif %}{% endif %} • {{ quiz.takers_count|fa }} نفر تا حالا</dd>
       <dt>تلاش / قبولی</dt><dd>{{ quiz.attempts_count|fa }} / {{ quiz.passes_count|fa }}
         {% if quiz.attempts_count %}({{ ((quiz.passes_count * 100 / quiz.attempts_count)|round|int)|fa }}٪){% endif %}</dd>
       <dt>لینک اشتراک</dt><dd dir="ltr" class="mono">{{ ('q_' ~ quiz.share_code) if quiz.share_code else '—' }}</dd>

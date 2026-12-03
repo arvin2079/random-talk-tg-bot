@@ -16,13 +16,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import AssetKind, Attempt, Bookmark, Question, Quiz, SeePref, Skip, User
+from bot.db.models import AssetKind, Attempt, Bookmark, Question, Quiz, QuizStatus, SeePref, Skip, User
 from bot.keyboards.callbacks import PlayCb, ProfileCb
 from bot.keyboards.main import peer_kb, with_home
 from bot.keyboards.quiz import (
     bookmarks_kb,
     choices_block,
     history_kb,
+    identity_kb,
     play_card_kb,
     play_fail_kb,
     play_next_kb,
@@ -93,9 +94,9 @@ def card_text(
         title=quiz_title(quiz),
         rewards=S.CARD_REWARDS.format(items=rewards_text(quiz.share_contact, prizes)),
         capacity=S.CARD_CAPACITY.format(
-            left=fa(max(quiz.max_takers - quiz.takers_count, 0)), max=fa(quiz.max_takers)
+            left=fa(max(quiz.pass_limit - quiz.round_passes, 0)), max=fa(quiz.pass_limit)
         )
-        if quiz.max_takers is not None
+        if quiz.pass_limit is not None
         else "",
         sex=S.SEX_ICON.get(owner.sex or "", "❔"),
         province=province_name(owner.province) or S.NO_PROVINCE,
@@ -549,6 +550,8 @@ async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_
     from bot.db.models import Block, QuizStatus
 
     owner = await session.get(User, quiz.owner_id)
+    if quiz.status == QuizStatus.PAUSED and quiz.is_full:  # paused by its pass limit
+        return S.SHARED_REASONS["full"]
     if quiz.status != QuizStatus.ACTIVE:
         return S.SHARED_REASONS["inactive"]
     if owner is None or owner.is_banned or owner.deleted_at is not None or owner.onboarded_at is None:
@@ -577,16 +580,16 @@ async def unavailable_reason(session: AsyncSession, user: User, quiz: Quiz, max_
     used = await attempts_used(session, user, quiz.id)
     if used >= max_att:
         return S.SHARED_REASONS["no_attempts"].format(max=fa(max_att))
-    if quiz.is_full and used == 0:
+    if quiz.is_full:
         return S.SHARED_REASONS["full"]
     return S.SHARED_REASONS["unavailable"]
 
 
 async def _notify_full(bot: Bot, session: AsyncSession, quiz: Quiz, owner: User) -> None:
-    """Tell the owner their quiz reached its capacity (it's no longer offered to anyone new)."""
+    """Tell the owner their quiz reached its pass limit and paused itself."""
     try:
         await bot.send_message(
-            owner.id, S.OWNER_FULL.format(title=quiz_title(quiz), max=fa(quiz.max_takers or 0))
+            owner.id, S.OWNER_FULL.format(title=quiz_title(quiz), max=fa(quiz.pass_limit or 0))
         )
     except TelegramForbiddenError:
         await session.execute(update(User).where(User.id == owner.id).values(bot_blocked=True))
@@ -671,8 +674,52 @@ async def _set_answer(state: FSMContext, i: int, value: str) -> bool:
     return True
 
 
+async def _startable(
+    cb: CallbackQuery, quiz_id: int, user: User, session: AsyncSession, rs: RuntimeSettings, limits: Limits
+) -> list[Question] | None:
+    """Server-side checks before starting (callback data is untrusted); answers the callback on failure."""
+    assert isinstance(cb.message, Message)
+    if await limits.used("attempt", user.id) >= await daily_limit(user, rs):
+        await cb.answer()
+        await put_text(cb.message, await _quota_text(user, rs, limits), None, edit=True)
+        return None
+    max_att = await max_attempts(rs)
+    picked = await get_eligible_quiz(session, user, quiz_id, max_attempts=max_att)
+    if picked is None:
+        gone = await session.get(Quiz, quiz_id)
+        await cb.answer(
+            await unavailable_reason(session, user, gone, max_att) if gone else S.QUIZ_GONE, show_alert=True
+        )
+        return None
+    questions = await quiz_repo.get_questions(session, quiz_id)
+    if not questions:
+        await cb.answer(S.QUIZ_GONE, show_alert=True)
+        return None
+    return questions
+
+
 @router.callback_query(PlayCb.filter(F.action == "start"))
 async def cb_start(
+    cb: CallbackQuery,
+    callback_data: PlayCb,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+    limits: Limits,
+) -> None:
+    """First: may the owner see who took the quiz in their insights? (Answers are shown either way.)"""
+    if not isinstance(cb.message, Message):
+        await cb.answer()
+        return
+    if await _startable(cb, callback_data.quiz_id, user, session, rs, limits) is None:
+        return
+    await cb.answer()
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await cb.message.answer(S.PLAY_ASK_IDENTITY, reply_markup=identity_kb(callback_data.quiz_id))
+
+
+@router.callback_query(PlayCb.filter(F.action == "go"))
+async def cb_go(
     cb: CallbackQuery,
     callback_data: PlayCb,
     state: FSMContext,
@@ -684,40 +731,26 @@ async def cb_start(
     if not isinstance(cb.message, Message):
         await cb.answer()
         return
-    if await limits.used("attempt", user.id) >= await daily_limit(user, rs):
-        await cb.answer()
-        await put_text(cb.message, await _quota_text(user, rs, limits), None, edit=True)
-        return
-    max_att = await max_attempts(rs)
-    picked = await get_eligible_quiz(session, user, callback_data.quiz_id, max_attempts=max_att)
-    if picked is None:
-        gone = await session.get(Quiz, callback_data.quiz_id)
-        await cb.answer(
-            await unavailable_reason(session, user, gone, max_att) if gone else S.QUIZ_GONE, show_alert=True
-        )
-        return
-    quiz, _ = picked
-    questions = await quiz_repo.get_questions(session, quiz.id)
-    if not questions:
-        await cb.answer(S.QUIZ_GONE, show_alert=True)
+    questions = await _startable(cb, callback_data.quiz_id, user, session, rs, limits)
+    if questions is None:
         return
     await state.clear()
     await state.set_state(Play.answering)
     # Correct answers are never put in FSM storage; only question ids/texts.
     # Multiple-choice options are public; which one is correct never leaves the DB.
     data: dict[str, Any] = {
-        "quiz_id": quiz.id,
+        "quiz_id": callback_data.quiz_id,
         "qids": [q.id for q in questions],
         "texts": [q.text for q in questions],
         "choices": [q.choices or None for q in questions],
         "answers": [],
         "cur": 0,
         "qmsg": None,
+        "reveal": callback_data.src == "1",  # the taker's choice, saved on the attempt
     }
     await state.update_data(data)
     await cb.answer()
-    await cb.message.edit_reply_markup(reply_markup=None)
-    await show_question(cb.message, state, data, 0, edit=False)
+    await show_question(cb.message, state, data, 0, edit=True)  # replaces the question in place
 
 
 @router.message(Play.answering)
@@ -932,21 +965,34 @@ async def finish_attempt(
         passed = correct >= quiz.min_correct
         try_no = await attempts_used(session, user, quiz.id) + 1  # since the user's (last) signup
         attempt_no = await attempts_ever(session, user.id, quiz.id) + 1  # unique per user+quiz forever
-        if try_no == 1:
-            # Take one place (atomic: two people finishing at once can't both get the last one).
+        reached_limit = False
+        if passed:
+            # Take one pass of this round (atomic: two people passing at once can't both get the last).
             taken = await session.execute(
                 update(Quiz)
                 .where(
-                    Quiz.id == quiz.id,
-                    or_(Quiz.max_takers.is_(None), Quiz.takers_count < Quiz.max_takers),
+                    Quiz.id == quiz.id, or_(Quiz.pass_limit.is_(None), Quiz.round_passes < Quiz.pass_limit)
                 )
-                .values(takers_count=Quiz.takers_count + 1)
+                .values(round_passes=Quiz.round_passes + 1)
+                .returning(Quiz.round_passes, Quiz.pass_limit)
             )
-            if not taken.rowcount:  # type: ignore[attr-defined]
+            row = taken.first()
+            if row is None:  # the last pass went to someone else meanwhile: this try isn't counted
                 await session.rollback()
                 await state.clear()
                 await status.edit_text(S.SHARED_REASONS["full"], reply_markup=play_next_kb())
                 return
+            if row[1] is not None and row[0] >= row[1]:  # limit reached: the quiz pauses itself
+                reached_limit = True
+                await session.execute(
+                    update(Quiz)
+                    .where(Quiz.id == quiz.id, Quiz.status == QuizStatus.ACTIVE)
+                    .values(status=QuizStatus.PAUSED)
+                )
+        if try_no == 1:
+            await session.execute(
+                update(Quiz).where(Quiz.id == quiz.id).values(takers_count=Quiz.takers_count + 1)
+            )
         session.add(
             Attempt(
                 quiz_id=quiz.id,
@@ -959,6 +1005,9 @@ async def finish_attempt(
                 passed=passed,
                 attempt_no=attempt_no,
                 contact_shared=quiz.share_contact,
+                show_identity=bool(data.get("reveal")),
+                question_ids=[q.id for q in questions],
+                question_texts=[q.text for q in questions],
             )
         )
         try:
@@ -988,7 +1037,7 @@ async def finish_attempt(
         await session.refresh(user)
         await session.refresh(owner)
         await session.refresh(quiz)
-        if try_no == 1 and quiz.max_takers is not None and quiz.takers_count == quiz.max_takers:
+        if reached_limit:
             await _notify_full(bot, session, quiz, owner)
 
         n, k = fa(len(verdicts)), fa(quiz.min_correct)

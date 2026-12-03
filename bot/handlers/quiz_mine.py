@@ -47,6 +47,38 @@ from bot.views import fa, text_error
 router = Router(name="quiz_mine")
 
 
+# ---------------------------------------------------------------- pass limit
+def _set_limit(quiz: Quiz, n: int | None) -> str | None:
+    """Changes this round's pass limit; a live quiz already at the new limit pauses right away
+    (returns the note to show then)."""
+    quiz.pass_limit = n
+    if quiz.status == QuizStatus.ACTIVE and quiz.is_full:
+        quiz.status = QuizStatus.PAUSED
+        return S.ED_LIMIT_REACHED_NOW
+    return None
+
+
+def _resume_error(quiz: Quiz) -> str | None:
+    if quiz.status == QuizStatus.HIDDEN:
+        return S.HIDDEN_CANT_RESUME
+    if quiz.status == QuizStatus.PAUSED and quiz.question_count == 0:
+        return S.ED_NEED_QUESTION
+    return None
+
+
+def _resume(quiz: Quiz, n: int | None) -> str | None:
+    """Starts a new round: passes count from zero again, up to n (None = unlimited)."""
+    err = _resume_error(quiz)
+    if err:
+        return err
+    if quiz.status != QuizStatus.PAUSED:
+        return S.NOT_FOUND
+    quiz.status = QuizStatus.ACTIVE
+    quiz.round_passes = 0
+    quiz.pass_limit = n
+    return None
+
+
 # ---------------------------------------------------------------- list
 def _list_kb(quizzes: list[Quiz]) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
@@ -203,10 +235,28 @@ async def cb_editor(
         )
         return
     if a == "setcap":
-        quiz.max_takers = callback_data.o or None  # 0 = unlimited
+        note = _set_limit(quiz, callback_data.o or None)  # 0 = unlimited
         await session.flush()
-        await cb.answer(S.ED_SAVED)
+        await cb.answer(note or S.ED_SAVED, show_alert=bool(note))
         await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
+        return
+    if a == "rsm":
+        await state.clear()
+        err = _resume(quiz, callback_data.o or None)
+        if err:
+            await cb.answer(err, show_alert=True)
+            return
+        await session.flush()
+        await cb.answer(S.ED_RESUMED)
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
+        return
+    if a in {"ins", "insa"}:
+        await cb.answer()
+        if a == "ins":
+            view = await ev.insights_view(session, quiz, max(callback_data.o, 0))
+        else:
+            view = await ev.attempt_view(session, quiz, callback_data.q, max(callback_data.o, 0))
+        await ev.show(msg, view, edit=True)
         return
     if a == "publish":
         if quiz.status != QuizStatus.DRAFT:
@@ -219,6 +269,7 @@ async def cb_editor(
             await cb.answer(S.NEED_REWARD, show_alert=True)
             return
         quiz.status = QuizStatus.ACTIVE
+        quiz.round_passes = 0
         await session.flush()
         await cb.answer()
         await ev.show(msg, await ev.quiz_view(session, quiz, S.CREATE_DONE), edit=True)
@@ -227,14 +278,18 @@ async def cb_editor(
     if a == "pause" and quiz.status == QuizStatus.ACTIVE:
         quiz.status = QuizStatus.PAUSED
     elif a == "resume":
-        if quiz.status == QuizStatus.HIDDEN:
-            await cb.answer(S.HIDDEN_CANT_RESUME, show_alert=True)
+        err = _resume_error(quiz)
+        if err:
+            await cb.answer(err, show_alert=True)
             return
-        if quiz.status == QuizStatus.PAUSED:
-            if quiz.question_count == 0:
-                await cb.answer(S.ED_NEED_QUESTION, show_alert=True)
-                return
-            quiz.status = QuizStatus.ACTIVE
+        if quiz.status == QuizStatus.PAUSED:  # ask the new round's pass limit first
+            await cb.answer()
+            await state.set_state(EditQuiz.capacity)
+            await state.update_data(
+                quiz_id=quiz.id, question_id=0, option=0, prompt_id=msg.message_id, resume=True
+            )
+            await msg.edit_text(S.ED_RESUME_ASK, reply_markup=capacity_kb(quiz, resume=True))
+            return
     elif a == "share":
         await cb.answer()
         await _send_share(msg, quiz)
@@ -595,9 +650,17 @@ async def on_capacity(message: Message, state: FSMContext, user: User, session: 
         await message.answer(S.BUDGET_BAD.format(max=fa(MAX_TAKERS_LIMIT)))
         return
     quiz = got[0]
-    quiz.max_takers = n
+    if (await state.get_data()).get("resume"):
+        err = _resume(quiz, n)
+        if err:
+            await state.clear()
+            await message.answer(err)
+            return
+        note = S.ED_RESUMED
+    else:
+        note = _set_limit(quiz, n) or S.ED_SAVED
     await session.flush()
-    await _saved(message, state, await ev.quiz_view(session, quiz, S.ED_SAVED))
+    await _saved(message, state, await ev.quiz_view(session, quiz, note))
 
 
 @router.message(EditQuiz.banner)

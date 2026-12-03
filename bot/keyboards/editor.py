@@ -27,6 +27,9 @@ def quiz_kb(quiz: Quiz, questions: list[Question]) -> InlineKeyboardMarkup:
     )
     b.button(text=S.BTN_ED_CAPACITY, callback_data=EdCb(action="cap", quiz=quiz.id))
     tail = [2, 2, 2, 2]
+    if quiz.status != QuizStatus.DRAFT:
+        b.button(text=S.BTN_ED_INSIGHTS, callback_data=EdCb(action="ins", quiz=quiz.id))
+        tail.append(1)
     if quiz.status == QuizStatus.DRAFT:
         b.button(text=S.BTN_PUBLISH, callback_data=EdCb(action="publish", quiz=quiz.id))
         tail.append(1)
@@ -209,10 +212,36 @@ def _capacity_buttons(b: InlineKeyboardBuilder, make: object) -> None:
         b.button(text=S.BTN_CAPACITY_N.format(n=fa(n)), callback_data=make(n))  # type: ignore[operator]
 
 
-def capacity_kb(quiz: Quiz) -> InlineKeyboardMarkup:
-    """Editor: change the capacity (0 = unlimited); a typed number works too."""
+def insights_kb(quiz: Quiz, rows: list[tuple[int, int]], page: int, has_more: bool) -> InlineKeyboardMarkup:
+    """rows: (number shown, attempt id). Tapping a number opens that attempt's answers."""
     b = InlineKeyboardBuilder()
-    _capacity_buttons(b, lambda n: EdCb(action="setcap", quiz=quiz.id, o=n))
+    for n, attempt_id in rows:
+        b.button(text=fa(n), callback_data=EdCb(action="insa", quiz=quiz.id, q=attempt_id, o=page))
+    layout = [4] * (len(rows) // 4) + ([len(rows) % 4] if len(rows) % 4 else [])
+    nav = 0
+    if page > 0:
+        b.button(text=S.BTN_INSIGHTS_NEWER, callback_data=EdCb(action="ins", quiz=quiz.id, o=page - 1))
+        nav += 1
+    if has_more:
+        b.button(text=S.BTN_INSIGHTS_MORE, callback_data=EdCb(action="ins", quiz=quiz.id, o=page + 1))
+        nav += 1
+    b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
+    b.adjust(*layout, *([nav] if nav else []), 1)
+    return b.as_markup()
+
+
+def attempt_kb(quiz: Quiz, page: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_BACK_INSIGHTS, callback_data=EdCb(action="ins", quiz=quiz.id, o=page))
+    return b.as_markup()
+
+
+def capacity_kb(quiz: Quiz, *, resume: bool = False) -> InlineKeyboardMarkup:
+    """Editor: change the pass limit (0 = unlimited), or pick the next round's limit when resuming
+    (action rsm); a typed number works too."""
+    b = InlineKeyboardBuilder()
+    action = "rsm" if resume else "setcap"
+    _capacity_buttons(b, lambda n: EdCb(action=action, quiz=quiz.id, o=n))
     b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
     b.adjust(1, 4, 1)
     return b.as_markup()

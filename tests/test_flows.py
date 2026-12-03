@@ -222,8 +222,17 @@ def start_cb(quiz_id: int) -> str:
     return PlayCb(action="start", quiz_id=quiz_id).pack()
 
 
-async def answer_quiz(sim: Sim, uid: int, quiz_id: int, answers: list[str]) -> list[TelegramMethod[Any]]:
+async def begin(sim: Sim, uid: int, quiz_id: int, *, reveal: bool = False) -> list[TelegramMethod[Any]]:
+    """«شروع» then the identity question (anonymous by default) → the first question."""
     calls = await sim.press(uid, start_cb(quiz_id))
+    assert S.BTN_SHOW_ME in [t for t, _, _ in buttons(calls)]
+    return await sim.press(uid, PlayCb(action="go", quiz_id=quiz_id, src="1" if reveal else "0").pack())
+
+
+async def answer_quiz(
+    sim: Sim, uid: int, quiz_id: int, answers: list[str], *, reveal: bool = False
+) -> list[TelegramMethod[Any]]:
+    calls = await begin(sim, uid, quiz_id, reveal=reveal)
     assert "سؤال ۱ از" in texts(calls)
     for a in answers:
         calls = await sim.send(uid, a)
@@ -622,7 +631,7 @@ async def test_menu_tap_mid_quiz_asks_before_leaving(sim: Sim) -> None:
     quiz_id, code = await make_owner_quiz(sim)
     await make_player(sim)
     await sim.send(PLAYER, f"/start q_{code}")
-    await sim.press(PLAYER, start_cb(quiz_id))
+    await begin(sim, PLAYER, quiz_id)
     await sim.send(PLAYER, "تهران")  # answered 1 of 2
     out = await sim.send(PLAYER, S.BTN_ME)
     assert S.LEAVE_PLAY in texts(out) and "سهمیهٔ امروز" not in texts(out)
@@ -718,7 +727,7 @@ async def test_answer_mixed_quiz_with_choice_buttons(sim: Sim) -> None:
         qid, code = quiz.id, quiz.share_code
     await make_player(sim)
     await sim.send(PLAYER, f"/start q_{code}")
-    out = await sim.press(PLAYER, start_cb(qid))
+    out = await begin(sim, PLAYER, qid)
     picks = {t.split(". ", 1)[1]: cb for t, cb, _ in buttons(out) if cb and cb.startswith("pl:pick")}
     assert set(picks) == {"قرمز", "آبی", "سبز"}
     assert S.PICK_A_CHOICE in texts(await sim.send(PLAYER, "آبی"))  # typing doesn't answer a choice question
@@ -856,7 +865,7 @@ async def test_long_options_are_listed_in_full_and_shortened_on_buttons(sim: Sim
         qid, code = quiz.id, quiz.share_code
     await make_player(sim)
     await sim.send(PLAYER, f"/start q_{code}")
-    out = await sim.press(PLAYER, start_cb(qid))
+    out = await begin(sim, PLAYER, qid)
     assert long_opt in texts(out)  # the whole option is readable in the message
     labels = [t for t, cb, _ in buttons(out) if cb and cb.startswith("pl:pick")]
     assert any(t.endswith("…") and len(t) <= 32 for t in labels)  # its button is shortened
@@ -867,7 +876,7 @@ async def test_answering_has_prev_but_no_skipping_ahead(sim: Sim) -> None:
     quiz_id, code = await make_owner_quiz(sim)
     await make_player(sim)
     await sim.send(PLAYER, f"/start q_{code}")
-    out = await sim.press(PLAYER, start_cb(quiz_id))
+    out = await begin(sim, PLAYER, quiz_id)
     cbs = [cb for _, cb, _ in buttons(out)]
     assert PlayCb(action="qnav", quiz_id=1).pack() not in cbs  # no «next» on an unanswered question
     assert "▱" in texts(out)  # progress bar
@@ -1041,7 +1050,7 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     await sim.press(OWNER, CreateCb(action="finish").pack())
     async with sim.sm() as s:
         quiz = (await s.execute(select(Quiz))).scalar_one()
-        assert quiz.share_contact is False and quiz.max_takers == 1
+        assert quiz.share_contact is False and quiz.pass_limit == 1
         quiz_id = quiz.id
     await sim.press(OWNER, EdCb(action="publish", quiz=quiz_id).pack())
     async with sim.sm() as s:
@@ -1052,7 +1061,7 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     # The card says it's anonymous and has one place; passing gives only the prizes, no IDs swapped.
     await make_player(sim)
     out = await sim.send(PLAYER, f"/start q_{code}")
-    assert "ناشناس" in texts(out) and "فقط ۱ نفر دیگر" in texts(out)
+    assert "ناشناس" in texts(out) and "فقط ۱ قبولی دیگر" in texts(out)
     assert "جایزه از سازنده: 📝 متن، 📄 فایل" in texts(out)
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران"])
     to_player = texts(sent_to(out, PLAYER))
@@ -1060,10 +1069,13 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     assert any(isinstance(c, SendDocument) and c.document == "GIFT" for c in out)
     to_owner = texts(sent_to(out, OWNER))
     assert "ناشناس" in to_owner and f"user{PLAYER}" not in to_owner
-    assert "ظرفیت کوییز" in to_owner  # capacity reached
+    assert "به ۱ قبولی رسید و متوقف شد" in to_owner  # pass limit reached → paused
     async with sim.sm() as s:
         a = (await s.execute(select(Attempt))).scalar_one()
-        assert a.passed and a.contact_shared is False
+        assert a.passed and a.contact_shared is False and a.show_identity is False
+        assert a.question_texts == ["پایتخت ایران کجاست؟"]
+        quiz = await s.get(Quiz, quiz_id)
+        assert quiz is not None and quiz.status == "paused" and quiz.round_passes == 1
     # Not a connection: nobody appears in «آشنایی‌ها».
     from bot.repo import attempts as attempt_repo
 
@@ -1075,10 +1087,17 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     out = await sim.send(NEWBIE, f"/start q_{code}")
     assert S.SHARED_REASONS["full"] in texts(out)
 
-    # Editor: raising the capacity (to unlimited) opens it again.
-    await sim.press(OWNER, EdCb(action="setcap", quiz=quiz_id, o=0).pack())
+    # Turning it on again asks the new round's limit; unlimited this time, counting from zero.
+    out = await sim.press(OWNER, EdCb(action="resume", quiz=quiz_id).pack())
+    assert S.ED_RESUME_ASK in texts(out)
+    await sim.press(OWNER, EdCb(action="rsm", quiz=quiz_id, o=0).pack())
+    async with sim.sm() as s:
+        quiz = await s.get(Quiz, quiz_id)
+        assert quiz is not None and (quiz.status, quiz.round_passes, quiz.pass_limit) == ("active", 0, None)
     out = await sim.send(NEWBIE, f"/start q_{code}")
-    assert S.SHARED_REASONS["full"] not in texts(out)
+    assert S.SHARED_REASONS["full"] not in texts(out) and start_cb(quiz_id) in [
+        cb for _, cb, _ in buttons(out)
+    ]
     # Turning the ID back on from the editor.
     await sim.press(OWNER, EdCb(action="contact", quiz=quiz_id).pack())
     async with sim.sm() as s:
@@ -1310,3 +1329,56 @@ async def test_deleted_account_starts_fully_fresh(sim: Sim) -> None:
         u = await s.get(User, PLAYER)
         assert u is not None and u.past_profiles and u.past_profiles[-1]["display_name"] == "علی"
         assert u.past_profiles[-1]["sex"] == "male"
+
+
+async def test_creator_insights_hide_takers_unless_they_choose(sim: Sim) -> None:
+    from bot.keyboards.callbacks import EdCb
+
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)  # stays anonymous, fails
+    await sim.send(PLAYER, f"/start q_{code}")
+    await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "قرمز"])
+    await make_player(sim, NEWBIE)  # shows themself, passes
+    await sim.send(NEWBIE, f"/start q_{code}")
+    await answer_quiz(sim, NEWBIE, quiz_id, ["تهران", "آبی"], reveal=True)
+
+    out = texts(await sim.press(OWNER, EdCb(action="ins", quiz=quiz_id).pack()))
+    assert "افراد: ۲" in out and "تلاش‌ها: ۲" in out and "قبولی‌ها: ۱ (۵۰٪)" in out
+    assert "— ۱۰۰٪" in out and "— ۵۰٪" in out  # per question: Q1 all right, Q2 half
+    assert f"user{NEWBIE}" in out and f"user{PLAYER}" not in out and "ناشناس ۱" in out
+
+    async with sim.sm() as s:
+        from sqlalchemy import select
+
+        from bot.db.models import Attempt
+
+        anon = (await s.execute(select(Attempt).where(Attempt.user_id == PLAYER))).scalar_one()
+    out = texts(await sim.press(OWNER, EdCb(action="insa", quiz=quiz_id, q=anon.id).pack()))
+    assert "قرمز" in out and "ناشناس ۱" in out and f"user{PLAYER}" not in out
+
+    # Someone else can't open the insights (ownership is checked).
+    out = texts(await sim.press(PLAYER, EdCb(action="ins", quiz=quiz_id).pack()))
+    assert "قرمز" not in out and "افراد" not in out
+
+
+async def test_lowering_the_pass_limit_pauses_and_resume_asks_a_new_one(sim: Sim) -> None:
+    from bot.db.models import Quiz
+    from bot.keyboards.callbacks import EdCb
+
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    await sim.send(PLAYER, f"/start q_{code}")
+    await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])  # one pass this round
+
+    out = await sim.press(OWNER, EdCb(action="setcap", quiz=quiz_id, o=1).pack())
+    assert S.ED_LIMIT_REACHED_NOW in [getattr(c, "text", None) for c in out]
+    async with sim.sm() as s:
+        quiz = await s.get(Quiz, quiz_id)
+        assert quiz is not None and quiz.status == "paused"
+
+    await sim.press(OWNER, EdCb(action="resume", quiz=quiz_id).pack())
+    out = await sim.send(OWNER, "۵")  # a typed limit for the new round
+    assert S.ED_RESUMED in texts(out)
+    async with sim.sm() as s:
+        quiz = await s.get(Quiz, quiz_id)
+        assert quiz is not None and (quiz.status, quiz.round_passes, quiz.pass_limit) == ("active", 0, 5)

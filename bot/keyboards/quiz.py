@@ -152,3 +152,12 @@ def play_review_kb(n: int) -> InlineKeyboardMarkup:
     b.button(text=S.BTN_CANCEL, callback_data=PlayCb(action="cancel"))
     b.adjust(*rows, 1, 1)
     return b.as_markup()
+
+
+def identity_kb(quiz_id: int) -> InlineKeyboardMarkup:
+    """Before starting: show the taker's identity to the owner in the insights, or stay anonymous."""
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_SHOW_ME, callback_data=PlayCb(action="go", quiz_id=quiz_id, src="1"))
+    b.button(text=S.BTN_HIDE_ME, callback_data=PlayCb(action="go", quiz_id=quiz_id, src="0"))
+    b.adjust(2)
+    return b.as_markup()

@@ -70,12 +70,8 @@ def eligibility_conditions(
         User.onboarded_at.is_not(None),
         # An admin revoked this user's result on this quiz → no more chances on it.
         ~exists().where(Attempt.user_id == uid, Attempt.quiz_id == Quiz.id, Attempt.revoked_at.is_not(None)),
-        # Capacity: a full quiz only stays open to people who already took it (their retries).
-        or_(
-            Quiz.max_takers.is_(None),
-            Quiz.takers_count < Quiz.max_takers,
-            exists().where(mine),
-        ),
+        # Pass limit reached (the quiz pauses itself then; this also covers the moment in between).
+        or_(Quiz.pass_limit.is_(None), Quiz.round_passes < Quiz.pass_limit),
         # Blocked in either direction.
         ~exists().where(
             or_(

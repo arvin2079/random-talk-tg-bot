@@ -21,7 +21,9 @@ class EdCb(CallbackData, prefix="ed"):
     """Quiz editor (drafts and published quizzes). Ownership is re-checked for every action."""
 
     # quiz: show | title | msg | msgdel | k | setk | addq | publish | pause | resume | share | del | delok
-    # rewards: contact (toggle anonymous) | cap (capacity screen) | setcap (o: 0 = unlimited)
+    # rewards: contact (toggle anonymous) | cap (pass-limit screen) | setcap (o: 0 = unlimited)
+    # resume: asks the next round's pass limit, rsm (o: 0 = unlimited) starts the round
+    # insights: ins (o = page) | insa (q = attempt id, o = page to go back to)
     # banner / prize: asset (o: 0 banner, 1 prize) | aset | aview | adel (prize items: q = asset id)
     # question: qshow | qtext | qans | tomc | totext | up | down | qdel | qdelok | oadd
     # option: oshow | otext | ocorrect | odel
@@ -38,7 +40,7 @@ class MyQuizCb(CallbackData, prefix="mq"):
 
 
 class PlayCb(CallbackData, prefix="pl"):
-    action: str  # next | prev | pick | qnav | review | submit | start | skip | cancel | retry | save | unsave | saved | open | view | history
+    action: str  # next | prev | pick | qnav | review | submit | start | go (src: 1 show me, 0 anonymous) | skip | cancel | retry | save | unsave | saved | open | view | history
     quiz_id: int = 0
     src: str = ""  # where a card was shown: r=random feed, s=saved list, v=history/share link
 

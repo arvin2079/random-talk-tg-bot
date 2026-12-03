@@ -107,14 +107,16 @@ class Quiz(Base):
     passes_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Reward for passing: the owner's Telegram contact (on by default) and/or a prize (QuizAsset).
     share_contact: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
-    # Capacity: how many different people may take the quiz (None = unlimited).
-    max_takers: Mapped[int | None] = mapped_column(Integer)
+    # Pass limit: after this many passes in the current round the quiz pauses itself (None = unlimited).
+    # A round starts when the quiz is published or resumed; resuming asks for a new limit.
+    pass_limit: Mapped[int | None] = mapped_column(Integer)
+    round_passes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     takers_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # distinct people
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     @property
     def is_full(self) -> bool:
-        return self.max_takers is not None and self.takers_count >= self.max_takers
+        return self.pass_limit is not None and self.round_passes >= self.pass_limit
 
 
 class Question(Base):
@@ -181,6 +183,12 @@ class Attempt(Base):
     attempt_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # Snapshot of quiz.share_contact when passed: only then are the two «connected» (contacts swapped).
     contact_shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Chosen by the taker at the start: may the quiz owner see who they are in the quiz insights?
+    # (Their answers are shown to the owner either way, anonymously unless this is true.)
+    show_identity: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The questions as they were when answered (ids + texts), so insights stay right after edits.
+    question_ids: Mapped[list[int] | None] = mapped_column(JSON)
+    question_texts: Mapped[list[str] | None] = mapped_column(JSON)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # revoked by an admin
     # "Remove from my connections" (soft): hidden only for the side that removed it.
     user_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

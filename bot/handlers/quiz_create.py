@@ -298,7 +298,7 @@ async def on_budget_text(
 async def _set_budget(
     message: Message, state: FSMContext, session: AsyncSession, rs: RuntimeSettings, quiz: Quiz, n: int | None
 ) -> None:
-    quiz.max_takers = n
+    quiz.pass_limit = n
     await session.flush()
     prompt_id = (await state.get_data()).get("prompt_id")
     if isinstance(prompt_id, int) and message.bot is not None:

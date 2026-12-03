@@ -1,20 +1,32 @@
 """Screens of the quiz editor (text + keyboard), shared by quiz creation and «کوییزهای من»."""
 
+from datetime import UTC, datetime
 from html import escape
 
 from aiogram.types import InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot import strings_fa as S
-from bot.db.models import MAX_PRIZES, MAX_TAKERS_LIMIT, AssetKind, Question, Quiz, QuizAsset, QuizStatus, User
-from bot.keyboards.editor import asset_kb, option_kb, prizes_kb, question_kb, quiz_kb
+from bot.db.models import (
+    MAX_PRIZES,
+    MAX_TAKERS_LIMIT,
+    AssetKind,
+    Attempt,
+    Question,
+    Quiz,
+    QuizAsset,
+    QuizStatus,
+    User,
+)
+from bot.keyboards.editor import asset_kb, attempt_kb, insights_kb, option_kb, prizes_kb, question_kb, quiz_kb
 from bot.keyboards.quiz import choices_block
 from bot.repo import assets as asset_repo
+from bot.repo import attempts as attempt_repo
 from bot.repo import quizzes as quiz_repo
 from bot.services.assets import archive as archive_asset
 from bot.services.normalize import _DIGIT_MAP
 from bot.services.text import validate_text
-from bot.views import fa, prize_kind, prize_kinds, quiz_title, rewards_text, short, text_error
+from bot.views import contact, fa, prize_kind, prize_kinds, quiz_title, rewards_text, short, text_error
 
 PRIZE_TEXT_MAX = 1000
 
@@ -45,11 +57,10 @@ def short_raw(text: str, n: int) -> str:
 
 
 def capacity_text(quiz: Quiz) -> str:
-    takers = fa(quiz.takers_count)
-    if quiz.max_takers is None:
-        return S.ED_CAPACITY_UNLIMITED.format(takers=takers)
+    if quiz.pass_limit is None:
+        return S.ED_CAPACITY_UNLIMITED
     fmt = S.ED_CAPACITY_FULL if quiz.is_full else S.ED_CAPACITY_OF
-    return fmt.format(takers=takers, max=fa(quiz.max_takers))
+    return fmt.format(passes=fa(quiz.round_passes), max=fa(quiz.pass_limit))
 
 
 def parse_capacity(raw: str) -> int | None:
@@ -161,3 +172,144 @@ async def show(target: Message, view: View, *, edit: bool) -> Message | None:
         await target.edit_text(text, reply_markup=markup)
         return None
     return await target.answer(text, reply_markup=markup)
+
+
+# ---------------------------------------------------------------- insights (creator only)
+INSIGHTS_PAGE = 8
+
+
+def ago(when: datetime, now: datetime | None = None) -> str:
+    now = now or datetime.now(UTC)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    minutes = int((now - when).total_seconds() // 60)
+    if minutes < 1:
+        return S.AGO_NOW
+    if minutes < 60:
+        return S.AGO_MIN.format(n=fa(minutes))
+    if minutes < 24 * 60:
+        return S.AGO_HOUR.format(n=fa(minutes // 60))
+    return S.AGO_DAY.format(n=fa(minutes // (24 * 60)))
+
+
+def _taker_label(attempt: Attempt, user: User, anon_no: dict[int, int]) -> str:
+    """Who took it — only when the taker chose to be shown, and only if that account still exists
+    as it was then (a deleted account, even if it signed up again, is not shown)."""
+    since = user.data_since
+    if since is not None and since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    created = attempt.created_at if attempt.created_at.tzinfo else attempt.created_at.replace(tzinfo=UTC)
+    gone = user.deleted_at is not None or (since is not None and created < since)
+    if attempt.show_identity and not gone:
+        name = f"{escape(user.display_name)} " if user.display_name else ""
+        return name + contact(user)
+    if gone and attempt.show_identity:
+        return S.INSIGHTS_DELETED
+    return S.INSIGHTS_ANON_N.format(n=fa(anon_no.get(attempt.user_id, 0)))
+
+
+def _anon_numbers(rows: list[tuple[Attempt, User]]) -> dict[int, int]:
+    """«ناشناس ۳» stays the same person across the list: numbered by first attempt."""
+    numbers: dict[int, int] = {}
+    for a, _ in reversed(rows):  # rows are newest first
+        numbers.setdefault(a.user_id, len(numbers) + 1)
+    return numbers
+
+
+def _answered_ids(attempt: Attempt, questions: list[Question]) -> list[int]:
+    """Question ids in the order this attempt answered them (old attempts: the current order)."""
+    if attempt.question_ids:
+        return [int(i) for i in attempt.question_ids]
+    return [q.id for q in questions][: attempt.total]
+
+
+def _mark(attempt: Attempt) -> str:
+    return S.INSIGHT_PASS if attempt.passed else S.INSIGHT_FAIL
+
+
+def _score(attempt: Attempt) -> str:
+    return S.INSIGHT_SCORE.format(c=fa(attempt.correct_count), t=fa(attempt.total))
+
+
+async def insights_view(session: AsyncSession, quiz: Quiz, page: int = 0) -> View:
+    rows = await attempt_repo.of_quiz(session, quiz.id)
+    questions = await quiz_repo.get_questions(session, quiz.id)
+    passes = sum(1 for a, _ in rows if a.passed)
+    right: dict[int, int] = {}
+    seen: dict[int, int] = {}
+    for a, _ in rows:
+        for qid, ok in zip(_answered_ids(a, questions), a.verdicts or [], strict=False):
+            seen[qid] = seen.get(qid, 0) + 1
+            right[qid] = right.get(qid, 0) + (1 if ok else 0)
+    per_q = [
+        S.INSIGHTS_Q_LINE.format(
+            i=fa(n),
+            q=short(q.text, 40),
+            rate=fa(round(100 * right.get(q.id, 0) / seen[q.id])) if seen.get(q.id) else S.INSIGHTS_NONE,
+        )
+        for n, q in enumerate(questions, start=1)
+    ]
+    anon_no = _anon_numbers(rows)
+    pages = max(1, -(-len(rows) // INSIGHTS_PAGE))
+    page = min(page, pages - 1)
+    chunk = rows[page * INSIGHTS_PAGE : (page + 1) * INSIGHTS_PAGE]
+    numbered = [(len(rows) - page * INSIGHTS_PAGE - i, a, u) for i, (a, u) in enumerate(chunk)]
+    lines = [
+        S.INSIGHTS_ROW.format(
+            n=fa(n), who=_taker_label(a, u, anon_no), score=_score(a), mark=_mark(a), when=ago(a.created_at)
+        )
+        for n, a, u in numbered
+    ]
+    text = S.INSIGHTS.format(
+        title=quiz_title(quiz),
+        takers=fa(len(anon_no)),
+        attempts=fa(len(rows)),
+        passes=fa(passes),
+        rate=fa(round(100 * passes / len(rows))) if rows else fa(0),
+        round=capacity_text(quiz),
+        per_question="\n".join(per_q) if per_q else S.INSIGHTS_NONE,
+        rows="\n".join(lines) if lines else S.INSIGHTS_EMPTY,
+    )
+    kb = insights_kb(quiz, [(n, a.id) for n, a, _ in numbered], page, page < pages - 1)
+    return text, kb
+
+
+async def attempt_view(session: AsyncSession, quiz: Quiz, attempt_id: int, page: int = 0) -> View:
+    got = await attempt_repo.get_on_quiz(session, quiz.id, attempt_id)
+    if got is None:
+        return await insights_view(session, quiz, page)
+    attempt, user = got
+    rows = await attempt_repo.of_quiz(session, quiz.id)
+    n = next((len(rows) - i for i, (a, _) in enumerate(rows) if a.id == attempt.id), 0)
+    questions = await quiz_repo.get_questions(session, quiz.id)
+    by_id = {q.id: q.text for q in questions}
+    ids = _answered_ids(attempt, questions)
+    texts = list(attempt.question_texts or [])
+    answers = list(attempt.answers or [])
+    verdicts = list(attempt.verdicts or [])
+    lines = []
+    for i in range(max(len(answers), len(ids))):
+        if i < len(texts):
+            q = short(texts[i], 120)
+        elif i < len(ids) and ids[i] in by_id:
+            q = short(by_id[ids[i]], 120)
+        else:
+            q = S.INSIGHT_OLD_QUESTION
+        ok = verdicts[i] if i < len(verdicts) else None
+        lines.append(
+            S.INSIGHT_ANSWER.format(
+                i=fa(i + 1),
+                q=q,
+                mark=S.INSIGHT_PASS if ok else (S.INSIGHT_FAIL if ok is False else "▫️"),
+                a=short(answers[i], 300) if i < len(answers) and answers[i] else S.INSIGHT_NO_ANSWER,
+            )
+        )
+    text = S.INSIGHT_ATTEMPT.format(
+        n=fa(n),
+        who=_taker_label(attempt, user, _anon_numbers(rows)),
+        score=_score(attempt),
+        mark=_mark(attempt),
+        when=ago(attempt.created_at),
+        answers="\n\n".join(lines),
+    )
+    return text, attempt_kb(quiz, page)
