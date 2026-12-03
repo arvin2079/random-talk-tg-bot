@@ -80,6 +80,8 @@ class User(Base):
     data_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Audit: the profile as it was at each account deletion (the live fields are reset to start fresh).
     past_profiles: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    # Admin-set limits for this user only ({setting key: value}); a missing key = the global setting.
+    limit_overrides: Mapped[dict[str, int] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

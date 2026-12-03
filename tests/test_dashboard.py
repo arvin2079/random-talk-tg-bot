@@ -196,3 +196,22 @@ def test_activity_chart_bars_are_not_restyled_by_other_pages() -> None:
 
     css = (Path(__file__).parents[1] / "dashboard/static/style.css").read_text()
     assert not re.search(r"(^|\})\s*\.bar\s*[{,]", css, re.MULTILINE)
+
+
+async def test_admin_sets_limits_for_one_user(client: httpx.AsyncClient) -> None:
+    await login(client)
+    html = (await client.get("/users/3")).text
+    assert "محدودیت‌های اختصاصی" in html and 'name="lim_daily_attempts" value=""' in html
+    token = re.search(r'name="csrf" value="([^"]+)"', html)
+    assert token
+    data = {"csrf": token.group(1), "action": "limits", "lim_daily_attempts": "۵۰", "lim_max_questions": ""}
+    assert (await client.post("/users/3/action", data=data)).status_code == 303
+    html = (await client.get("/users/3")).text
+    assert 'name="lim_daily_attempts" value="50"' in html and 'name="lim_max_questions" value=""' in html
+    assert 'name="lim_daily_attempts" value=""' in (await client.get("/users/2")).text  # others untouched
+    bad = {**data, "lim_daily_attempts": "100000"}  # outside the setting's range
+    r = await client.post("/users/3/action", data=bad)
+    assert "m=invalid" in r.headers["location"]
+    data["lim_daily_attempts"] = ""  # cleared → back to the global setting
+    await client.post("/users/3/action", data=data)
+    assert 'name="lim_daily_attempts" value=""' in (await client.get("/users/3")).text

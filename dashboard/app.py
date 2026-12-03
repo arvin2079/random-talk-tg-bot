@@ -29,7 +29,7 @@ from bot.repo import assets as asset_repo
 from bot.repo import attempts as attempt_repo
 from bot.repo import quizzes as quiz_repo
 from bot.repo import reports as report_repo
-from bot.repo.settings import SPECS, RuntimeSettings, SettingError
+from bot.repo.settings import SPEC_BY_KEY, SPECS, USER_LIMIT_KEYS, RuntimeSettings, SettingError, parse_value
 from bot.services import broadcast, moderation, stats
 from bot.services.alerts import Alerter
 from bot.services.limits import Clock
@@ -417,6 +417,19 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
                 s, listing.ListParams(sort="date", per=100, filters={"user": str(user_id)})
             )
             reasons = await report_repo.reasons_for(s, user_id)
+        globals_ = await state["rs"].all()
+        own = detail["u"].limit_overrides or {}
+        limits = [
+            {
+                "key": k,
+                "label": SPEC_BY_KEY[k].label,
+                "default": globals_.get(k),
+                "own": own.get(k),
+                "min": SPEC_BY_KEY[k].min,
+                "max": SPEC_BY_KEY[k].max,
+            }
+            for k in USER_LIMIT_KEYS
+        ]
         return render(
             request,
             "user.html",
@@ -427,6 +440,7 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
             questions=questions,
             attempts=made,
             reports=reasons,
+            limits=limits,
             **detail,
         )
 
@@ -445,6 +459,17 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
                 await moderation.unban(s, u)
             elif action in ("sex_male", "sex_female"):
                 await moderation.set_sex(s, u, Sex.MALE if action == "sex_male" else Sex.FEMALE)
+            elif action == "limits":
+                # Per-user limits: an empty field = back to the global setting.
+                overrides: dict[str, int] = {}
+                try:
+                    for key in USER_LIMIT_KEYS:
+                        raw = form.get(f"lim_{key}", "").strip()
+                        if raw:
+                            overrides[key] = int(parse_value(SPEC_BY_KEY[key], raw))
+                except SettingError:
+                    return redirect(f"/users/{user_id}", "invalid")
+                u.limit_overrides = overrides or None  # a new dict, so the JSON change is saved
             elif action == "dismiss":
                 await moderation.dismiss_reports(s, u)
             elif action == "delete_quiz":

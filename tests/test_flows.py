@@ -1408,3 +1408,29 @@ async def test_private_quiz_only_opens_through_its_link(sim: Sim) -> None:
     await make_player(sim, NEWBIE)
     out = await sim.send(NEWBIE, S.BTN_PLAY)
     assert start_cb(quiz_id) in [cb for _, cb, _ in buttons(out)]
+
+
+async def test_admin_limit_override_applies_to_that_user_only(sim: Sim) -> None:
+    from bot.db.models import User as U
+
+    quiz_id, code = await make_owner_quiz(sim)
+    await make_player(sim)
+    await make_player(sim, NEWBIE)
+    async with sim.sm() as s, s.begin():
+        player = await s.get(U, PLAYER)
+        assert player is not None
+        player.limit_overrides = {"daily_attempts": 0, "max_active_quizzes": 7}
+
+    out = await sim.send(PLAYER, f"/start q_{code}")
+    out = await sim.press(PLAYER, start_cb(quiz_id))
+    assert "سهمیهٔ امروزت (۰ کوییز)" in texts(out)  # their own quota
+    await sim.send(NEWBIE, f"/start q_{code}")
+    out = await sim.press(NEWBIE, start_cb(quiz_id))
+    assert S.BTN_SHOW_ME in [t for t, _, _ in buttons(out)]  # everyone else: the global quota
+    from bot.repo.settings import RuntimeSettings
+
+    rs = RuntimeSettings(sim.sm, "model")
+    async with sim.sm() as s:
+        player = await s.get(U, PLAYER)
+        assert await rs.user_int(player, "max_active_quizzes") == 7
+        assert await rs.user_int(player, "max_questions") == await rs.get_int("max_questions")

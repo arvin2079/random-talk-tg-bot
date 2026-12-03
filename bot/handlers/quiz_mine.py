@@ -191,7 +191,7 @@ async def cb_editor(
         await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
         return
     if a == "addq":
-        max_q = await rs.get_int("max_questions")
+        max_q = await rs.user_int(user, "max_questions")
         if quiz.question_count >= max_q:
             await cb.answer(S.ED_MAX_QUESTIONS.format(max=fa(max_q)), show_alert=True)
             return
@@ -199,7 +199,7 @@ async def cb_editor(
         await state.clear()
         await state.update_data(quiz_id=quiz.id, from_editor=True)
         await msg.edit_reply_markup(reply_markup=None)
-        await ask_question_text(msg, state, rs, n=quiz.question_count + 1)
+        await ask_question_text(msg, state, rs, n=quiz.question_count + 1, user=user)
         return
     if a == "msg":
         await cb.answer()

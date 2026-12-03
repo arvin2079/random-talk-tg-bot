@@ -60,6 +60,20 @@
       {% if u.sex != 'female' %}{{ act('sex_female', '👩 تغییر جنسیت به خانم', 'ghost') }}{% endif %}
       {% if reports %}{{ act('dismiss', '✅ رد گزارش‌های باز', 'ghost') }}{% endif %}
     </div>
+    <h3 class="sub">🎚 محدودیت‌های اختصاصی این کاربر</h3>
+    <p class="muted">خالی = همان تنظیم عمومی. سهمیهٔ روزانه اگر اینجا پر شود، کل سهمیهٔ اوست (پاداش دعوت رویش اضافه نمی‌شود).</p>
+    <form method="post" action="/users/{{ u.id }}/action" class="limits-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="limits">
+      <table class="table compact">
+        <thead><tr><th>محدودیت</th><th>عمومی</th><th>برای این کاربر</th></tr></thead>
+        <tbody>{% for l in limits %}
+        <tr><td>{{ l.label }}</td><td>{{ l.default|fa }}</td>
+          <td><input type="number" name="lim_{{ l.key }}" value="{{ l.own if l.own is not none else '' }}"
+                     min="{{ l.min }}" max="{{ l.max }}" placeholder="{{ l.default }}" dir="ltr" style="width:7em"></td></tr>
+        {% endfor %}</tbody>
+      </table>
+      <button>💾 ذخیرهٔ محدودیت‌ها</button>
+    </form>
     {% if referred %}
     <h3 class="sub">دعوت‌شده‌ها ({{ referred|length|fa }})</h3>
     <div class="chips">{% for r in referred %}{{ user_chip(r, True) }}{% endfor %}</div>

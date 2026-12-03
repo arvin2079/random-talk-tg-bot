@@ -39,6 +39,22 @@ SPECS: list[Spec] = [
     Spec("ai_model", "مدل هوش مصنوعی (OpenRouter)", ""),
 ]
 SPEC_BY_KEY = {s.key: s for s in SPECS}
+# Limits the admin can change for one user only (users.limit_overrides). For daily_attempts the
+# override is the whole daily quota (the referral bonus is not added on top).
+USER_LIMIT_KEYS = (
+    "daily_attempts",
+    "max_attempts_per_quiz",
+    "daily_skips",
+    "max_bookmarks",
+    "max_active_quizzes",
+    "max_questions",
+)
+
+
+def user_override(user: object, key: str) -> int | None:
+    overrides = getattr(user, "limit_overrides", None) or {}
+    value = overrides.get(key)
+    return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 class SettingError(ValueError):
@@ -87,6 +103,11 @@ class RuntimeSettings:
         await self._refresh()
         v = self._cache.get(key, self._defaults[key])
         return int(v)
+
+    async def user_int(self, user: object, key: str) -> int:
+        """The setting for this user: their admin-set override if any, else the global value."""
+        own = user_override(user, key)
+        return own if own is not None else await self.get_int(key)
 
     async def get_str(self, key: str) -> str:
         await self._refresh()

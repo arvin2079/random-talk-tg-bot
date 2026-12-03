@@ -35,7 +35,7 @@ from bot.provinces import PROVINCES, clean_selection
 from bot.provinces import name as province_name
 from bot.repo import assets as asset_repo
 from bot.repo import quizzes as quiz_repo
-from bot.repo.settings import RuntimeSettings
+from bot.repo.settings import RuntimeSettings, user_override
 from bot.services import feed_history, panel
 from bot.services.assets import send as send_asset
 from bot.services.judge import Judge, JudgeItem, JudgeUnavailable
@@ -58,6 +58,9 @@ router = Router(name="play")
 
 
 async def daily_limit(user: User, rs: RuntimeSettings) -> int:
+    own = user_override(user, "daily_attempts")
+    if own is not None:  # set by the admin for this user: the whole quota
+        return own
     return await rs.get_int("daily_attempts") + min(
         user.referral_bonus, await rs.get_int("referral_bonus_cap")
     )
@@ -70,8 +73,8 @@ async def _quota_text(user: User, rs: RuntimeSettings, limits: Limits) -> str:
     )
 
 
-async def max_attempts(rs: RuntimeSettings) -> int:
-    return await rs.get_int("max_attempts_per_quiz")
+async def max_attempts(rs: RuntimeSettings, user: User) -> int:
+    return await rs.user_int(user, "max_attempts_per_quiz")
 
 
 CAPTION_MAX = 1024  # Telegram's limit for a photo caption
@@ -167,7 +170,7 @@ async def show_card(
     source: str,
 ) -> bool:
     """Show one quiz's card (history / saved list / share link). Returns False if not answerable."""
-    max_att = await max_attempts(rs)
+    max_att = await max_attempts(rs, user)
     picked = await get_eligible_quiz(session, user, quiz_id, max_attempts=max_att)
     if picked is None:
         return False
@@ -207,7 +210,7 @@ async def _line_card(
 ) -> tuple[str, InlineKeyboardMarkup, str | None] | None:
     """Move the cursor by `step` (+1/-1) along the stored line, dropping quizzes that are no longer
     answerable. Returns the card, or None when the line has nothing in that direction."""
-    max_att = await max_attempts(rs)
+    max_att = await max_attempts(rs, user)
     while 0 <= line.pos + step < len(line.items):
         idx = line.pos + step
         picked = await get_eligible_quiz(session, user, line.items[idx], max_attempts=max_att)
@@ -264,7 +267,9 @@ async def deal(
             else:
                 quiz, owner = picked
                 line.append(quiz.id)
-                text, banner = await build_card(session, quiz, owner, limit - used, 0, await max_attempts(rs))
+                text, banner = await build_card(
+                    session, quiz, owner, limit - used, 0, await max_attempts(rs, user)
+                )
                 card = text, play_card_kb(quiz.id, source="r", has_prev=line.pos > 0), banner
     if redis is not None:
         await feed_history.save(redis, user.id, line)
@@ -321,7 +326,7 @@ async def cb_skip(
     limits: Limits,
     redis: Redis,
 ) -> None:
-    if not await limits.try_consume("skip", user.id, await rs.get_int("daily_skips")):
+    if not await limits.try_consume("skip", user.id, await rs.user_int(user, "daily_skips")):
         await cb.answer(S.SKIP_LIMIT, show_alert=True)
         return
     await cb.answer()
@@ -350,13 +355,13 @@ async def cb_save(
     redis: Redis,
 ) -> None:
     # Only quizzes the user could actually answer can be saved (callback data is untrusted).
-    max_att = await max_attempts(rs)
+    max_att = await max_attempts(rs, user)
     if await get_eligible_quiz(session, user, callback_data.quiz_id, max_attempts=max_att) is None:
         await cb.answer(S.QUIZ_GONE, show_alert=True)
         return
     bm = await session.get(Bookmark, (user.id, callback_data.quiz_id))
     if bm is None or bm.removed_at is not None:
-        max_saved = await rs.get_int("max_bookmarks")
+        max_saved = await rs.user_int(user, "max_bookmarks")
         count_stmt = (
             select(func.count())
             .select_from(Bookmark)
@@ -385,7 +390,7 @@ async def cb_save(
 async def show_bookmarks(
     target: Message, user: User, session: AsyncSession, rs: RuntimeSettings, *, edit: bool = False
 ) -> Message | None:
-    rows = await bookmarked_quizzes(session, user, max_attempts=await max_attempts(rs))
+    rows = await bookmarked_quizzes(session, user, max_attempts=await max_attempts(rs, user))
     # Drop saved quizzes that are no longer answerable (deleted, paused, owner banned/blocked…).
     keep = [q.id for q, _ in rows]
     await session.execute(
@@ -441,7 +446,9 @@ async def cb_open_card(
     ):
         quiz = await session.get(Quiz, callback_data.quiz_id)
         reason = (
-            await unavailable_reason(session, user, quiz, await max_attempts(rs)) if quiz else S.QUIZ_GONE
+            await unavailable_reason(session, user, quiz, await max_attempts(rs, user))
+            if quiz
+            else S.QUIZ_GONE
         )
         await cb.answer(reason, show_alert=True)
         return
@@ -469,7 +476,7 @@ async def cb_unsave(
 async def show_history(
     target: Message, user: User, session: AsyncSession, rs: RuntimeSettings, *, edit: bool = False
 ) -> Message | None:
-    max_att = await max_attempts(rs)
+    max_att = await max_attempts(rs, user)
     rows = await history(session, user, max_attempts=max_att)
     if not rows:
         text, markup = S.HISTORY_EMPTY, with_home(None, extra=[(S.BTN_GO_PLAY, PlayCb(action="next"))])
@@ -539,7 +546,7 @@ async def open_shared_quiz(
         return True
     # Links are reusable by anyone, as long as the quiz is active and the user has attempts left.
     if not await show_card(target, user, session, rs, limits, quiz.id, edit=False, source="v"):
-        await target.answer(await unavailable_reason(session, user, quiz, await max_attempts(rs)))
+        await target.answer(await unavailable_reason(session, user, quiz, await max_attempts(rs, user)))
     return True
 
 
@@ -683,7 +690,7 @@ async def _startable(
         await cb.answer()
         await put_text(cb.message, await _quota_text(user, rs, limits), None, edit=True)
         return None
-    max_att = await max_attempts(rs)
+    max_att = await max_attempts(rs, user)
     picked = await get_eligible_quiz(session, user, quiz_id, max_attempts=max_att)
     if picked is None:
         gone = await session.get(Quiz, quiz_id)
@@ -938,7 +945,7 @@ async def finish_attempt(
         answers: list[str] = data.get("answers", [])
 
         # Re-check everything server-side: quiz may have been paused/deleted, quota may be gone.
-        max_att = await max_attempts(rs)
+        max_att = await max_attempts(rs, user)
         picked = await get_eligible_quiz(session, user, quiz_id, max_attempts=max_att)
         questions = await quiz_repo.get_questions(session, quiz_id) if picked else []
         if picked is None or [q.id for q in questions] != qids or len(answers) != len(qids):

@@ -60,7 +60,7 @@ router = Router(name="quiz_create")
 async def begin_create(
     message: Message, state: FSMContext, user: User, session: AsyncSession, rs: RuntimeSettings
 ) -> None:
-    limit = await rs.get_int("max_active_quizzes")
+    limit = await rs.user_int(user, "max_active_quizzes")
     if await quiz_repo.count_live(session, user.id) >= limit:
         await message.answer(S.CREATE_LIMIT.format(n=fa(limit)))
         return
@@ -334,7 +334,7 @@ async def on_visibility(
     quiz.is_public = bool(callback_data.value)
     await session.flush()
     await cb.message.edit_reply_markup(reply_markup=None)
-    await ask_question_text(cb.message, state, rs, n=1)
+    await ask_question_text(cb.message, state, rs, n=1, user=user)
 
 
 @router.callback_query(CreateQuiz.prize, CreateCb.filter(F.action == "back"))
@@ -366,10 +366,12 @@ _FRESH: dict[str, Any] = {
 }
 
 
-async def ask_question_text(message: Message, state: FSMContext, rs: RuntimeSettings, *, n: int) -> None:
+async def ask_question_text(
+    message: Message, state: FSMContext, rs: RuntimeSettings, *, n: int, user: User | None = None
+) -> None:
     await state.set_state(CreateQuiz.question)
     await state.update_data(n=n, **_FRESH)
-    max_q = await rs.get_int("max_questions")
+    max_q = await rs.user_int(user, "max_questions")
     await message.answer(
         S.CREATE_ASK_Q.format(n=fa(n), max=fa(max_q)), reply_markup=create_question_kb(n > 1)
     )
@@ -535,7 +537,7 @@ async def _after_question(
     message: Message, state: FSMContext, session: AsyncSession, rs: RuntimeSettings, quiz: Quiz
 ) -> None:
     n = quiz.question_count
-    max_q = await rs.get_int("max_questions")
+    max_q = await rs.user_int(await session.get(User, quiz.owner_id), "max_questions")
     if n >= max_q:
         await message.answer(S.CREATE_MAX_REACHED.format(n=fa(n), max=fa(max_q)))
         await _finish(message, state, session, quiz, edit=False)
@@ -806,7 +808,7 @@ async def resume_create(
     elif current == CreateQuiz.question.state and data.get("fixing_q"):
         await message.answer(_fix_q_text(data), reply_markup=create_fix_q_kb())
     elif current == CreateQuiz.question.state:
-        await ask_question_text(message, state, rs, n=n)
+        await ask_question_text(message, state, rs, n=n, user=user)
     elif current in _STEP_OF:
         await _return_to_step(message, state, _STEP_OF[current], edit=False)
 
