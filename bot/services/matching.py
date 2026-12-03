@@ -81,6 +81,7 @@ def eligibility_conditions(
         ),
     ]
     if random_feed:
+        conds.append(Quiz.is_public.is_(True))  # private quizzes are only opened through their link
         # People the user is already connected with are not offered again (through any of their
         # quizzes), unless the user removed that connection. Opened directly (link, history, saved),
         # their quizzes can still be taken: the card says they're already connected.

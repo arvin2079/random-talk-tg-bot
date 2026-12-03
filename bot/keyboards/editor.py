@@ -26,7 +26,11 @@ def quiz_kb(quiz: Quiz, questions: list[Question]) -> InlineKeyboardMarkup:
         callback_data=EdCb(action="contact", quiz=quiz.id),
     )
     b.button(text=S.BTN_ED_CAPACITY, callback_data=EdCb(action="cap", quiz=quiz.id))
-    tail = [2, 2, 2, 2]
+    b.button(
+        text=S.BTN_ED_MAKE_PRIVATE if quiz.is_public else S.BTN_ED_MAKE_PUBLIC,
+        callback_data=EdCb(action="vis", quiz=quiz.id),
+    )
+    tail = [2, 2, 2, 2, 1]
     if quiz.status != QuizStatus.DRAFT:
         b.button(text=S.BTN_ED_INSIGHTS, callback_data=EdCb(action="ins", quiz=quiz.id))
         tail.append(1)
@@ -270,6 +274,16 @@ def message_edit_kb(quiz: Quiz) -> InlineKeyboardMarkup:
         b.button(text=S.BTN_MESSAGE_REMOVE, callback_data=EdCb(action="msgdel", quiz=quiz.id))
     b.button(text=S.BTN_BACK_QUIZ, callback_data=EdCb(action="show", quiz=quiz.id))
     b.adjust(1)
+    return b.as_markup()
+
+
+def create_visibility_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=S.BTN_VIS_PUBLIC, callback_data=CreateCb(action="vis", value=1))
+    b.button(text=S.BTN_VIS_PRIVATE, callback_data=CreateCb(action="vis", value=0))
+    b.button(text=S.BTN_BACK_STEP, callback_data=CreateCb(action="back", value=3))
+    b.button(text=S.BTN_CANCEL, callback_data=CreateCb(action="cancel"))
+    b.adjust(1, 1, 2)
     return b.as_markup()
 
 

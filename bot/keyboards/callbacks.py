@@ -21,6 +21,7 @@ class EdCb(CallbackData, prefix="ed"):
     """Quiz editor (drafts and published quizzes). Ownership is re-checked for every action."""
 
     # quiz: show | title | msg | msgdel | k | setk | addq | publish | pause | resume | share | del | delok
+    # vis: toggle public (random feed) / private (link only)
     # rewards: contact (toggle anonymous) | cap (pass-limit screen) | setcap (o: 0 = unlimited)
     # resume: asks the next round's pass limit, rsm (o: 0 = unlimited) starts the round
     # insights: ins (o = page) | insa (q = attempt id, o = page to go back to)

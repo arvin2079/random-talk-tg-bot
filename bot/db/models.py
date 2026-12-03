@@ -107,6 +107,8 @@ class Quiz(Base):
     passes_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Reward for passing: the owner's Telegram contact (on by default) and/or a prize (QuizAsset).
     share_contact: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # Public: dealt in the random feed. Private: only reachable through its link.
+    is_public: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     # Pass limit: after this many passes in the current round the quiz pauses itself (None = unlimited).
     # A round starts when the quiz is published or resumed; resuming asks for a new limit.
     pass_limit: Mapped[int | None] = mapped_column(Integer)

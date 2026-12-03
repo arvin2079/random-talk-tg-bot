@@ -226,6 +226,12 @@ async def cb_editor(
         )
         await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
         return
+    if a == "vis":
+        quiz.is_public = not quiz.is_public
+        await session.flush()
+        await cb.answer(S.ED_VIS_PUBLIC if quiz.is_public else S.ED_VIS_PRIVATE, show_alert=True)
+        await ev.show(msg, await ev.quiz_view(session, quiz), edit=True)
+        return
     if a == "cap":
         await cb.answer()
         await state.set_state(EditQuiz.capacity)

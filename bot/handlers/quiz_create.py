@@ -39,6 +39,7 @@ from bot.keyboards.editor import (
     create_message_kb,
     create_prize_kb,
     create_question_kb,
+    create_visibility_kb,
     options_progress_kb,
     setk_kb,
     title_kb,
@@ -303,11 +304,42 @@ async def _set_budget(
     prompt_id = (await state.get_data()).get("prompt_id")
     if isinstance(prompt_id, int) and message.bot is not None:
         await panel.strip_buttons(message.bot, message.chat.id, prompt_id)
-    await ask_question_text(message, state, rs, n=1)
+    await _ask_visibility(message, state, edit=False)
+
+
+# ---------------------------------------------------------------- public (random feed) or private (link only)
+async def _ask_visibility(message: Message, state: FSMContext, *, edit: bool) -> None:
+    await state.set_state(CreateQuiz.visibility)
+    if edit:
+        await message.edit_text(S.CREATE_ASK_VISIBILITY, reply_markup=create_visibility_kb())
+        await state.update_data(prompt_id=message.message_id)
+    else:
+        sent = await message.answer(S.CREATE_ASK_VISIBILITY, reply_markup=create_visibility_kb())
+        await state.update_data(prompt_id=sent.message_id)
+
+
+@router.callback_query(CreateQuiz.visibility, CreateCb.filter(F.action == "vis"))
+async def on_visibility(
+    cb: CallbackQuery,
+    callback_data: CreateCb,
+    state: FSMContext,
+    user: User,
+    session: AsyncSession,
+    rs: RuntimeSettings,
+) -> None:
+    quiz = await _owned_quiz(session, state, user)
+    await cb.answer()
+    if quiz is None or not isinstance(cb.message, Message):
+        return
+    quiz.is_public = bool(callback_data.value)
+    await session.flush()
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await ask_question_text(cb.message, state, rs, n=1)
 
 
 @router.callback_query(CreateQuiz.prize, CreateCb.filter(F.action == "back"))
 @router.callback_query(CreateQuiz.budget, CreateCb.filter(F.action == "back"))
+@router.callback_query(CreateQuiz.visibility, CreateCb.filter(F.action == "back"))
 async def on_step_back(
     cb: CallbackQuery, callback_data: CreateCb, state: FSMContext, user: User, session: AsyncSession
 ) -> None:
@@ -315,7 +347,9 @@ async def on_step_back(
     await cb.answer()
     if quiz is None or not isinstance(cb.message, Message):
         return
-    if callback_data.value == 2:  # capacity → prizes
+    if callback_data.value == 3:  # visibility → pass limit
+        await _ask_budget(cb.message, state, edit=True)
+    elif callback_data.value == 2:  # capacity → prizes
         await _show_prizes(cb.message, state, session, quiz, edit=True)
     else:  # prizes → Telegram ID / anonymous
         await _ask_contact(cb.message, state, edit=True)
@@ -767,6 +801,8 @@ async def resume_create(
             await _show_prizes(message, state, session, quiz, edit=False)
     elif current == CreateQuiz.budget.state:
         await _ask_budget(message, state, edit=False)
+    elif current == CreateQuiz.visibility.state:
+        await _ask_visibility(message, state, edit=False)
     elif current == CreateQuiz.question.state and data.get("fixing_q"):
         await message.answer(_fix_q_text(data), reply_markup=create_fix_q_kb())
     elif current == CreateQuiz.question.state:

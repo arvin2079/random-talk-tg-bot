@@ -12,7 +12,8 @@ class CreateQuiz(StatesGroup):
     message = State()  # optional message shown on the quiz card
     contact = State()  # show the Telegram ID to passers, or publish anonymously
     prize = State()  # prize items (any mix of text, links, files); required when anonymous
-    budget = State()  # capacity: how many people may take it
+    budget = State()  # pass limit: after how many passes it pauses
+    visibility = State()  # public (random feed) or private (link only)
     question = State()
     answer = State()
     choices = State()  # multiple choice: waiting for the options

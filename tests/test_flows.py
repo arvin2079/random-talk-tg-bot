@@ -201,7 +201,8 @@ async def default_rewards(sim: Sim, uid: int = PLAYER) -> list[TelegramMethod[An
     await sim.press(uid, CreateCb(action="nomsg").pack())
     await sim.press(uid, CreateCb(action="contact", value=1).pack())
     await sim.press(uid, CreateCb(action="prizedone").pack())
-    return await sim.press(uid, CreateCb(action="cap", value=0).pack())
+    await sim.press(uid, CreateCb(action="cap", value=0).pack())
+    return await sim.press(uid, CreateCb(action="vis", value=1).pack())
 
 
 async def make_player(sim: Sim, uid: int = PLAYER, pref: str = SeePref.BOTH) -> None:
@@ -1044,6 +1045,8 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     out = await sim.press(OWNER, CreateCb(action="prizedone").pack())
     assert "ظرفیت" in texts(out)
     out = await sim.send(OWNER, "۱")  # capacity typed in Persian digits
+    assert S.CREATE_ASK_VISIBILITY in texts(out)
+    out = await sim.press(OWNER, CreateCb(action="vis", value=1).pack())
     assert "سؤال ۱" in texts(out)
     await sim.send(OWNER, "پایتخت ایران کجاست؟")
     await sim.send(OWNER, "تهران")
@@ -1382,3 +1385,26 @@ async def test_lowering_the_pass_limit_pauses_and_resume_asks_a_new_one(sim: Sim
     async with sim.sm() as s:
         quiz = await s.get(Quiz, quiz_id)
         assert quiz is not None and (quiz.status, quiz.round_passes, quiz.pass_limit) == ("active", 0, 5)
+
+
+async def test_private_quiz_only_opens_through_its_link(sim: Sim) -> None:
+    from bot.db.models import Quiz
+    from bot.keyboards.callbacks import EdCb
+
+    quiz_id, code = await make_owner_quiz(sim)
+    out = await sim.press(OWNER, EdCb(action="vis", quiz=quiz_id).pack())
+    assert S.ED_VIS_PRIVATE in [getattr(c, "text", None) for c in out]
+    async with sim.sm() as s:
+        quiz = await s.get(Quiz, quiz_id)
+        assert quiz is not None and quiz.is_public is False
+
+    await make_player(sim)
+    out = await sim.send(PLAYER, S.BTN_PLAY)  # the random feed never deals it
+    assert start_cb(quiz_id) not in [cb for _, cb, _ in buttons(out)]
+    out = await sim.send(PLAYER, f"/start q_{code}")  # the link still works
+    assert start_cb(quiz_id) in [cb for _, cb, _ in buttons(out)]
+
+    await sim.press(OWNER, EdCb(action="vis", quiz=quiz_id).pack())  # public again
+    await make_player(sim, NEWBIE)
+    out = await sim.send(NEWBIE, S.BTN_PLAY)
+    assert start_cb(quiz_id) in [cb for _, cb, _ in buttons(out)]

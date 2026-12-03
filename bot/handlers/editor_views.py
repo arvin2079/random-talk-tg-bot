@@ -113,6 +113,7 @@ async def quiz_view(session: AsyncSession, quiz: Quiz, note: str = "") -> View:
         rewards=rewards_text(quiz.share_contact, prize_kinds(await asset_repo.prizes(session, quiz.id)))
         or S.ED_REWARD_NONE,
         capacity=capacity_text(quiz),
+        visibility=S.VIS_PUBLIC if quiz.is_public else S.VIS_PRIVATE,
         questions="\n".join(lines) if lines else S.ED_NO_QUESTIONS,
     )
     if quiz.status == QuizStatus.DRAFT:
