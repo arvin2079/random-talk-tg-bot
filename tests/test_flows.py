@@ -252,7 +252,7 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
     assert "سین جیم" in out and "آقایی یا خانم" in out  # welcome + step 1 (sex)
 
     calls = await sim.press(NEWBIE, OnboardCb(action="sex", value="male").pack())
-    assert "استان" in texts(calls)  # step 2: optional province (no sex-preference step any more)
+    assert "کجایی هستی" in texts(calls)  # step 2: optional province (no sex-preference step any more)
     assert any(cb == OnboardCb(action="prov", value="skip").pack() for _, cb, _ in buttons(calls))
     calls = await sim.press(NEWBIE, OnboardCb(action="prov", value="thr").pack())
     assert "اسمی" in texts(calls)  # step 3: optional name
@@ -262,7 +262,7 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
     out = texts(calls)
     assert S.ONBOARD_DONE in out
     # The quiz from the link shows up right after signup, ready to start.
-    assert "کوییز مرموز" in out and "عاشق کتاب و کوه" in out
+    assert "منتظر توئه" in out and "عاشق کتاب و کوه" in out
     assert any(cb == start_cb(quiz_id) for _, cb, _ in buttons(calls))
 
     async with sim.sm() as s:
@@ -280,11 +280,11 @@ async def test_pasted_link_opens_quiz_and_links_are_reusable(sim: Sim) -> None:
 
     for uid in (PLAYER, PLAYER + 1):  # the same link works for several users
         calls = await sim.send(uid, f"ببین این کوییز رو https://t.me/{BOT_USERNAME}?start=q_{code} 😄")
-        assert "کوییز مرموز" in texts(calls), texts(calls)
+        assert "منتظر توئه" in texts(calls), texts(calls)
         assert any(cb == start_cb(quiz_id) for _, cb, _ in buttons(calls))
 
     # Bare code works too.
-    assert "کوییز مرموز" in texts(await sim.send(PLAYER, f"q_{code}"))
+    assert "منتظر توئه" in texts(await sim.send(PLAYER, f"q_{code}"))
     # Unknown code → clear message.
     assert S.SHARED_NOT_FOUND in texts(await sim.send(PLAYER, "q_doesnotexist"))
     # Owner opening their own link.
@@ -306,7 +306,7 @@ async def test_two_attempts_then_reason_and_result_wording(sim: Sim) -> None:
 
     # Link still works: card shows 1 of 2 attempts used.
     out = texts(await sim.send(PLAYER, f"/start q_{code}"))
-    assert "کوییز مرموز" in out and "۱ از ۲" in out
+    assert "منتظر توئه" in out and "۱ از ۲" in out
 
     calls = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "قرمز"])
     assert "۱ تا رو درست زدی" in texts(calls) and "تموم شد" in texts(calls)
@@ -353,7 +353,7 @@ async def test_link_pasted_during_signup_opens_after_signup(sim: Sim) -> None:
     out = texts(await sim.send(NEWBIE, f"https://t.me/{BOT_USERNAME}?start=q_{code}"))
     assert S.ONBOARD_FIRST in out  # can't play before finishing signup…
     out = texts(await sim.press(NEWBIE, OnboardCb(action="name", value="skip").pack()))  # name is optional
-    assert S.ONBOARD_DONE in out and "کوییز مرموز" in out  # …and it opens right after
+    assert S.ONBOARD_DONE in out and "منتظر توئه" in out  # …and it opens right after
 
 
 async def test_history_lists_quiz_with_retry_button(sim: Sim) -> None:
@@ -428,8 +428,8 @@ async def test_create_quiz_shows_guide_then_creates(sim: Sim) -> None:
 
     await make_player(sim)
     out = texts(await sim.send(PLAYER, S.BTN_CREATE))
-    assert "هوش مصنوعی" in out and "مثال" in out and "اسم" in out
-    assert out.index("مثال") < out.index("اسم")  # guide comes first, then the quiz name
+    assert "هوش مصنوعی" in out and "ایده" in out and "اسم" in out
+    assert out.index("ایده") < out.index("اسم")  # guide comes first, then the quiz name
     assert "پیام برای کارت" in texts(await sim.send(PLAYER, "چقدر منو می‌شناسی؟"))
     assert "سؤال ۱" in texts(await default_rewards(sim))
     await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
@@ -458,7 +458,7 @@ async def test_removed_connection_can_reconnect_via_link(sim: Sim) -> None:
     await sim.press(PLAYER, remove[0])
     # After removing the connection the link opens the quiz again (1 attempt left) …
     out = texts(await sim.send(PLAYER, f"/start q_{code}"))
-    assert "کوییز مرموز" in out and "۱ از ۲" in out and "قبلاً مچ شدین" not in out
+    assert "منتظر توئه" in out and "۱ از ۲" in out and "قبلاً مچ شدین" not in out
     # … and passing again reconnects.
     out = texts(await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"]))
     assert "مچ شدین" in out and "@the_owner" in out
@@ -476,7 +476,7 @@ async def test_province_filter_in_profile_and_feed(sim: Sim) -> None:
         owner.province = "isf"
     # Default: all provinces → the quiz is offered and its card shows the province.
     out = texts(await sim.send(PLAYER, S.BTN_PLAY))
-    assert "کوییز مرموز" in out and "اصفهان" in out
+    assert "منتظر توئه" in out and "اصفهان" in out
     # Pick only «تهران» → Isfahan owner's quiz is no longer offered.
     out = texts(await sim.press(PLAYER, ProfileCb(action="seeprov", value="thr").pack()))
     assert "✅ تهران" in str(buttons(await sim.press(PLAYER, ProfileCb(action="seeprov").pack())))
@@ -488,7 +488,7 @@ async def test_province_filter_in_profile_and_feed(sim: Sim) -> None:
     assert ProfileCb(action="pref").pack() in [cb for _, cb, _ in buttons(out)]
     # Add «اصفهان» → offered again; «all» resets the filter.
     await sim.press(PLAYER, ProfileCb(action="seeprov", value="isf").pack())
-    assert "کوییز مرموز" in texts(await sim.send(PLAYER, S.BTN_PLAY))
+    assert "منتظر توئه" in texts(await sim.send(PLAYER, S.BTN_PLAY))
     await sim.press(PLAYER, ProfileCb(action="seeprov", value="all").pack())
     async with sim.sm() as s:
         u = await s.get(User, PLAYER)
@@ -1000,7 +1000,7 @@ async def test_banner_and_prize_with_audit_trail(sim: Sim) -> None:
     card = next(c for c in out if isinstance(c, SendPhoto))
     # The card says what kind of prizes there are, before starting.
     assert card.photo == "BANNER1"
-    assert "آیدی تلگرام سازنده + جایزه از سازنده: 🔗 لینک، 📄 فایل" in (card.caption or "")
+    assert "آیدی تلگرامش مال تو 😉 + جایزه: 🔗 لینک، 📄 فایل" in (card.caption or "")
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
     assert S.PRIZE_INTRO in texts(out) and "https://example.com/gift" in texts(out)
     sent = next(c for c in out if isinstance(c, SendDocument))
@@ -1065,7 +1065,7 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     await make_player(sim)
     out = await sim.send(PLAYER, f"/start q_{code}")
     assert "ناشناس" in texts(out) and "فقط ۱ مچ دیگه" in texts(out)
-    assert "جایزه از سازنده: 📝 متن، 📄 فایل" in texts(out)
+    assert "جایزه: 📝 متن، 📄 فایل" in texts(out)
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران"])
     to_player = texts(sent_to(out, PLAYER))
     assert S.PASS_NO_CONTACT in to_player and "GAP50" in to_player and "the_owner" not in to_player
