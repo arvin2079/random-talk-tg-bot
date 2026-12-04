@@ -362,7 +362,7 @@ async def test_history_lists_quiz_with_retry_button(sim: Sim) -> None:
     await answer_quiz(sim, PLAYER, quiz_id, ["شیراز", "قرمز"])
     calls = await sim.send(PLAYER, S.BTN_HISTORY)
     out = texts(calls)
-    assert "کوییز " in out and "بازی: ۱ از ۲" in out
+    assert "سین‌جیم " in out and "بازی: ۱ از ۲" in out
     assert any(cb == PlayCb(action="view", quiz_id=quiz_id).pack() for _, cb, _ in buttons(calls))
 
 
@@ -518,7 +518,7 @@ async def test_existing_user_gets_optional_complete_profile_button(sim: Sim) -> 
     out = await sim.send(PLAYER, "/start")
     assert S.BTN_COMPLETE_PROFILE in reply_buttons(out)
     # Not forced: everything else keeps working.
-    assert "کوییز" in texts(await sim.send(PLAYER, S.BTN_PLAY))
+    assert "سین‌جیم" in texts(await sim.send(PLAYER, S.BTN_PLAY))
     out = await sim.send(PLAYER, S.BTN_COMPLETE_PROFILE)
     assert "تکمیل پروفایل" in texts(out) and any(t == "اصفهان" for t, _, _ in buttons(out))
     out = await sim.press(PLAYER, ProfileCb(action="cprov", value="isf").pack())
