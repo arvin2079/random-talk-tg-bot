@@ -249,7 +249,7 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
 
     calls = await sim.send(NEWBIE, f"/start q_{code}")
     out = texts(calls)
-    assert "سین‌گیم" in out and "آقایی یا خانم" in out  # welcome + step 1 (sex)
+    assert "سین جیم" in out and "آقایی یا خانم" in out  # welcome + step 1 (sex)
 
     calls = await sim.press(NEWBIE, OnboardCb(action="sex", value="male").pack())
     assert "استان" in texts(calls)  # step 2: optional province (no sex-preference step any more)
