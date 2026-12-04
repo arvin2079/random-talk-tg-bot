@@ -153,9 +153,9 @@ async def main() -> None:
         log.info("starting bot @%s", me.username)
         await bot.set_my_commands(
             [
-                BotCommand(command="start", description="منوی اصلی"),
-                BotCommand(command="help", description="راهنما"),
-                BotCommand(command="cancel", description="لغو کار فعلی"),
+                BotCommand(command="start", description="🏠 منوی اصلی"),
+                BotCommand(command="help", description="🤔 سین جیم چطوریه؟"),
+                BotCommand(command="cancel", description="❌ بی‌خیال کار فعلی"),
             ],
             scope=BotCommandScopeDefault(),
         )
