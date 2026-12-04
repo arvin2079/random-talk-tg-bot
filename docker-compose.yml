@@ -1,4 +1,8 @@
-name: gapquiz
+name: singim
+
+# SinGim shares the GapQuiz server's Postgres and Redis containers but keeps its data apart:
+# its own database and login ("singim") and its own Redis database (number 1). It joins the GapQuiz
+# stack's internal network ("gapquiz_backend") to reach them, so the GapQuiz stack must be running.
 
 x-logging: &logging
   driver: json-file
@@ -10,12 +14,9 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://gapquiz:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/gapquiz
-      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/0
-    depends_on:
-      postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
-    networks: [backend, egress]
+      DATABASE_URL: postgresql+asyncpg://singim:${SINGIM_DB_PASSWORD:?set SINGIM_DB_PASSWORD in .env}@postgres:5432/singim
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD (the shared Redis password) in .env}@redis:6379/${REDIS_DB:-1}
+    networks: [shared_backend, egress]
     read_only: true
     tmpfs: [/tmp]
     security_opt: ["no-new-privileges:true"]
@@ -29,13 +30,13 @@ services:
     entrypoint: ["python", "-m", "dashboard"]
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://gapquiz:${POSTGRES_PASSWORD:?}@postgres:5432/gapquiz
-      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
-    # Only reachable from the server itself. Use an SSH tunnel, or the `https` profile (Caddy) below.
-    ports: ["127.0.0.1:${DASHBOARD_PORT:-8080}:8080"]
+      DATABASE_URL: postgresql+asyncpg://singim:${SINGIM_DB_PASSWORD:?}@postgres:5432/singim
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/${REDIS_DB:-1}
+    # Only reachable from the server itself (SSH tunnel).
+    ports: ["127.0.0.1:${DASHBOARD_PORT:-8091}:8080"]
     depends_on:
       bot: { condition: service_healthy } # bot runs the DB migrations first
-    networks: [backend, egress, web]
+    networks: [shared_backend, egress]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"]
       interval: 30s
@@ -48,80 +49,26 @@ services:
     cap_drop: [ALL]
     logging: *logging
 
-  # Optional public HTTPS for the dashboard:  docker compose --profile https up -d
-  # Needs DASHBOARD_DOMAIN (DNS pointing at this server) and DASHBOARD_TRUST_PROXY=true in .env.
-  caddy:
-    image: caddy:2-alpine
-    profiles: ["https"]
-    restart: unless-stopped
-    command: ["caddy", "reverse-proxy", "--from", "${DASHBOARD_DOMAIN:-localhost}", "--to", "dashboard:8080"]
-    ports: ["80:80", "443:443"]
-    volumes: [caddydata:/data]
-    depends_on: [dashboard]
-    networks: [web]
-    security_opt: ["no-new-privileges:true"]
-    logging: *logging
-
-  postgres:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: gapquiz
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
-      POSTGRES_DB: gapquiz
-    volumes: [pgdata:/var/lib/postgresql/data]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U gapquiz -d gapquiz"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-    networks: [backend]
-    security_opt: ["no-new-privileges:true"]
-    logging: *logging
-
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
-      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
-    volumes: [redisdata:/data]
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-    networks: [backend]
-    security_opt: ["no-new-privileges:true"]
-    logging: *logging
-
   backup:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
       PGHOST: postgres
-      PGUSER: gapquiz
-      PGDATABASE: gapquiz
-      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      PGUSER: singim
+      PGDATABASE: singim
+      PGPASSWORD: ${SINGIM_DB_PASSWORD:?}
       BACKUP_KEEP_DAYS: "14"
+      BACKUP_PREFIX: singim
     volumes:
       - ./backups:/backups
       - ./scripts/backup.sh:/backup.sh:ro
     entrypoint: ["/bin/sh", "/backup.sh"]
-    depends_on:
-      postgres: { condition: service_healthy }
-    networks: [backend]
+    networks: [shared_backend]
     security_opt: ["no-new-privileges:true"]
     logging: *logging
 
 networks:
-  backend:
-    internal: true # Postgres/Redis are unreachable from outside; no ports published.
+  shared_backend:
+    external: true
+    name: gapquiz_backend # GapQuiz's internal network: Postgres and Redis live there
   egress: {}
-  web: {}
-
-volumes:
-  pgdata:
-  redisdata:
-  caddydata:

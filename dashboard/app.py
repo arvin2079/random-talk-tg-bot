@@ -1,4 +1,4 @@
-"""GapQuiz admin web dashboard (FastAPI, server-rendered, no JavaScript)."""
+"""SinGim admin web dashboard (FastAPI, server-rendered, no JavaScript)."""
 
 import asyncio
 import logging
@@ -372,7 +372,7 @@ def create_app(config: DashboardConfig, *, deps: dict[str, Any] | None = None) -
         return Response(
             listing.to_csv(header, rows),
             media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="gapquiz-{name}.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="singim-{name}.csv"'},
         )
 
     def want_csv(request: Request, p: listing.ListParams) -> bool:

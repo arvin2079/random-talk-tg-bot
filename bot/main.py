@@ -112,7 +112,7 @@ async def main() -> None:
     rs = RuntimeSettings(sm, config.openrouter_model)
     alerter = Alerter(bot, redis, config.admin_alert_chat_id)
     membership = MembershipService(bot, redis, sm, alerter)
-    http = httpx.AsyncClient(headers={"User-Agent": "gapquiz-bot/1.0"})
+    http = httpx.AsyncClient(headers={"User-Agent": "singim-bot/1.0"})
 
     async def _cap() -> int:
         return await rs.get_int("ai_daily_cap")

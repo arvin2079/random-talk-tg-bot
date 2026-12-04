@@ -1,4 +1,4 @@
-# GapQuiz bot
+# SinGim bot (GapQuiz edition, rebranded)
 
 A Persian Telegram bot that connects strangers through questions. Users write a bio and create quizzes:
 their own questions, their own answers, and how many correct answers are needed to pass. Other users

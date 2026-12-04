@@ -1,4 +1,4 @@
-"""Inline mode: typing «@gapquiz_bot» in any chat offers the user's active quizzes as cards to send.
+"""Inline mode: typing «@<bot>» in any chat offers the user's active quizzes as cards to send.
 
 Quiz cards link with `?start=qi_<code>` (counted as source «inline»); people who have never used the bot
 get a plain invite. Inline queries never create user rows (only the DB session middleware runs).

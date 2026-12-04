@@ -237,7 +237,7 @@ async def answer_quiz(
     assert "سؤال ۱ از" in texts(calls)
     for a in answers:
         calls = await sim.send(uid, a)
-    assert "مرور جواب‌ها" in texts(calls)  # everything answered → review before sending
+    assert "مرور جوابا" in texts(calls)  # everything answered → review before sending
     return await sim.press(uid, PlayCb(action="submit").pack())
 
 
@@ -249,7 +249,7 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
 
     calls = await sim.send(NEWBIE, f"/start q_{code}")
     out = texts(calls)
-    assert "گپ‌کوییز" in out and "جنسیتت" in out  # welcome + step 1 (sex)
+    assert "سین‌گیم" in out and "آقایی یا خانم" in out  # welcome + step 1 (sex)
 
     calls = await sim.press(NEWBIE, OnboardCb(action="sex", value="male").pack())
     assert "استان" in texts(calls)  # step 2: optional province (no sex-preference step any more)
@@ -257,7 +257,7 @@ async def test_new_user_from_link_signs_up_and_gets_the_quiz(sim: Sim) -> None:
     calls = await sim.press(NEWBIE, OnboardCb(action="prov", value="thr").pack())
     assert "اسمی" in texts(calls)  # step 3: optional name
     assert any(cb == OnboardCb(action="name", value="skip").pack() for _, cb, _ in buttons(calls))
-    assert "شرایط را می‌پذیری" in texts(calls)  # the last step carries the terms
+    assert "قبول می‌کنی که" in texts(calls)  # the last step carries the terms
     calls = await sim.send(NEWBIE, "  علی\nرضا  ")  # sending the name finishes signup
     out = texts(calls)
     assert S.ONBOARD_DONE in out
@@ -299,9 +299,9 @@ async def test_two_attempts_then_reason_and_result_wording(sim: Sim) -> None:
 
     calls = await answer_quiz(sim, PLAYER, quiz_id, ["شیراز", "قرمز"])
     out = texts(calls)
-    assert "قبول نشدی" in out
-    assert "از ۲ سؤال، به ۰ سؤال درست جواب دادی" in out
-    assert "حداقل ۲ جواب درست لازم بود" in out
+    assert "مچ نشدین" in out
+    assert "از ۲ سؤال، ۰ تا رو درست زدی" in out
+    assert "برای قبولی ۲ تا لازم بود" in out
     assert any(cb == PlayCb(action="view", quiz_id=quiz_id).pack() for _, cb, _ in buttons(calls))
 
     # Link still works: card shows 1 of 2 attempts used.
@@ -309,11 +309,11 @@ async def test_two_attempts_then_reason_and_result_wording(sim: Sim) -> None:
     assert "کوییز مرموز" in out and "۱ از ۲" in out
 
     calls = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "قرمز"])
-    assert "به ۱ سؤال درست" in texts(calls) and "تمام شد" in texts(calls)
+    assert "۱ تا رو درست زدی" in texts(calls) and "تموم شد" in texts(calls)
 
     # Attempts used up → the link explains why.
     out = texts(await sim.send(PLAYER, f"/start q_{code}"))
-    assert "همهٔ فرصت‌هایت" in out
+    assert "همهٔ فرصتات" in out
 
 
 async def test_pass_shows_counts_contact_and_notifies_owner(sim: Sim) -> None:
@@ -322,14 +322,14 @@ async def test_pass_shows_counts_contact_and_notifies_owner(sim: Sim) -> None:
     await sim.send(PLAYER, f"/start q_{code}")
     calls = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
     out = texts(calls)
-    assert "قبول شدی" in out and "از ۲ سؤال، به ۲ سؤال درست جواب دادی" in out
-    assert "حداقل ۲ جواب درست لازم بود" in out
+    assert "مچ شدین" in out and "از ۲ سؤال، ۲ تا رو درست زدی" in out
+    assert "برای قبولی ۲ تا لازم بود" in out
     assert "@the_owner" in out
     owner_msgs = texts(sent_to(calls, OWNER))
     assert "@user300" in owner_msgs
     # After passing, the link still opens the quiz, saying they're already connected.
     out = await sim.send(PLAYER, f"/start q_{code}")
-    assert "قبلاً با سازندهٔ این کوییز آشنا شده‌ای" in texts(out)
+    assert "قبلاً مچ شدین" in texts(out)
     assert start_cb(quiz_id) in [cb for _, cb, _ in buttons(out)]
 
 
@@ -362,7 +362,7 @@ async def test_history_lists_quiz_with_retry_button(sim: Sim) -> None:
     await answer_quiz(sim, PLAYER, quiz_id, ["شیراز", "قرمز"])
     calls = await sim.send(PLAYER, S.BTN_HISTORY)
     out = texts(calls)
-    assert "کوییز " in out and "تلاش: ۱ از ۲" in out
+    assert "کوییز " in out and "بازی: ۱ از ۲" in out
     assert any(cb == PlayCb(action="view", quiz_id=quiz_id).pack() for _, cb, _ in buttons(calls))
 
 
@@ -411,7 +411,7 @@ async def test_remove_connection_button_and_soft_account_deletion(sim: Sim) -> N
 
     # Signing up again starts fresh: no old quizzes, no old connections.
     out = texts(await sim.send(OWNER, "/start"))
-    assert "جنسیتت" in out  # everything is asked again, from the first step
+    assert "آقایی یا خانم" in out  # everything is asked again, from the first step
     await sim.press(OWNER, OnboardCb(action="sex", value="male").pack())
     assert "اسمی" in texts(await sim.press(OWNER, OnboardCb(action="prov", value="skip").pack()))
     assert S.ONBOARD_DONE in texts(await sim.press(OWNER, OnboardCb(action="name", value="skip").pack()))
@@ -430,7 +430,7 @@ async def test_create_quiz_shows_guide_then_creates(sim: Sim) -> None:
     out = texts(await sim.send(PLAYER, S.BTN_CREATE))
     assert "هوش مصنوعی" in out and "مثال" in out and "اسم" in out
     assert out.index("مثال") < out.index("اسم")  # guide comes first, then the quiz name
-    assert "پیام کوییز" in texts(await sim.send(PLAYER, "چقدر منو می‌شناسی؟"))
+    assert "پیام برای کارت" in texts(await sim.send(PLAYER, "چقدر منو می‌شناسی؟"))
     assert "سؤال ۱" in texts(await default_rewards(sim))
     await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟")
     out = await sim.send(PLAYER, "قرمه‌سبزی")
@@ -451,17 +451,17 @@ async def test_removed_connection_can_reconnect_via_link(sim: Sim) -> None:
     quiz_id, code = await make_owner_quiz(sim)
     await make_player(sim)
     await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])  # passed → connected (attempt 1 of 2)
-    assert "قبلاً با سازندهٔ" in texts(await sim.send(PLAYER, f"/start q_{code}"))
+    assert "قبلاً مچ شدین" in texts(await sim.send(PLAYER, f"/start q_{code}"))
     remove = [
         cb for _, cb, _ in buttons(await sim.send(PLAYER, S.BTN_UNLOCKS)) if cb and cb.startswith("ul:")
     ]
     await sim.press(PLAYER, remove[0])
     # After removing the connection the link opens the quiz again (1 attempt left) …
     out = texts(await sim.send(PLAYER, f"/start q_{code}"))
-    assert "کوییز مرموز" in out and "۱ از ۲" in out and "قبلاً با سازندهٔ" not in out
+    assert "کوییز مرموز" in out and "۱ از ۲" in out and "قبلاً مچ شدین" not in out
     # … and passing again reconnects.
     out = texts(await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"]))
-    assert "قبول شدی" in out and "@the_owner" in out
+    assert "مچ شدین" in out and "@the_owner" in out
     assert "@the_owner" in texts(await sim.send(PLAYER, S.BTN_UNLOCKS))
 
 
@@ -613,7 +613,7 @@ async def test_main_menu_is_small_and_hub_navigates_in_place(sim: Sim) -> None:
         isinstance(c, EditMessageText) for c in out
     )
     assert S.UNLOCKS_EMPTY in texts(out) and HubCb(action="home").pack() in [cb for _, cb, _ in buttons(out)]
-    assert "سهمیهٔ امروز" in texts(await sim.press(PLAYER, HubCb(action="home").pack()))
+    assert "بازی امروز" in texts(await sim.press(PLAYER, HubCb(action="home").pack()))
     for section in ("mine", "saved", "history", "profile", "invite"):
         out = await sim.press(PLAYER, HubCb(action=section).pack())
         assert HubCb(action="home").pack() in [cb for _, cb, _ in buttons(out)], section
@@ -623,7 +623,7 @@ async def test_main_menu_is_small_and_hub_navigates_in_place(sim: Sim) -> None:
     # Old menu buttons still work and refresh the keyboard.
     out = await sim.send(PLAYER, S.BTN_UNLOCKS)
     assert S.UNLOCKS_EMPTY in texts(out) and "منو ساده‌تر" not in texts(out)
-    assert "👤 من" in texts(await sim.send(PLAYER, S.BTN_HELP))  # help explains the new menu
+    assert "😎 من" in texts(await sim.send(PLAYER, S.BTN_HELP))  # help explains the new menu
 
 
 async def test_menu_tap_mid_quiz_asks_before_leaving(sim: Sim) -> None:
@@ -635,15 +635,15 @@ async def test_menu_tap_mid_quiz_asks_before_leaving(sim: Sim) -> None:
     await begin(sim, PLAYER, quiz_id)
     await sim.send(PLAYER, "تهران")  # answered 1 of 2
     out = await sim.send(PLAYER, S.BTN_ME)
-    assert S.LEAVE_PLAY in texts(out) and "سهمیهٔ امروز" not in texts(out)
+    assert S.LEAVE_PLAY in texts(out) and "بازی امروز" not in texts(out)
     # «ادامه»: the current question comes back and answering continues normally.
     out = await sim.press(PLAYER, FlowCb(action="stay").pack())
     assert "سؤال ۲ از ۲" in texts(out)
     await sim.send(PLAYER, S.BTN_ME)
     # «خروج»: the quiz is dropped and the requested screen opens.
     out = await sim.press(PLAYER, FlowCb(action="leave").pack())
-    assert "سهمیهٔ امروز" in texts(out)
-    assert "متوجه نشدم" in texts(await sim.send(PLAYER, "آبی"))  # no longer answering
+    assert "بازی امروز" in texts(out)
+    assert "نگرفتم چی گفتی" in texts(await sim.send(PLAYER, "آبی"))  # no longer answering
 
 
 async def test_menu_tap_mid_creation_confirms_only_with_unsaved_work(sim: Sim) -> None:
@@ -669,12 +669,12 @@ async def test_profile_text_edit_has_cancel_and_returns_to_profile(sim: Sim) -> 
     out = await sim.press(PLAYER, ProfileCb(action="name").pack())
     assert ProfileCb(action="back").pack() in [cb for _, cb, _ in buttons(out)]  # «❌ انصراف»
     out = await sim.press(PLAYER, ProfileCb(action="back").pack())
-    assert "پروفایل تو" in texts(out)
-    assert "متوجه نشدم" in texts(await sim.send(PLAYER, "یک متن معمولی برای تست"))  # edit ended
+    assert "پروفایلت" in texts(out)
+    assert "نگرفتم چی گفتی" in texts(await sim.send(PLAYER, "یک متن معمولی برای تست"))  # edit ended
     # A real edit: confirmation + the refreshed profile in one message.
     await sim.press(PLAYER, ProfileCb(action="name").pack())
     out = texts(await sim.send(PLAYER, "سارا"))
-    assert S.NAME_UPDATED in out and "سارا" in out and "پروفایل تو" in out
+    assert S.NAME_UPDATED in out and "سارا" in out and "پروفایلت" in out
     assert "پیام تو برای دیگران" not in out  # the per-user message is gone (each quiz has its own)
 
 
@@ -697,7 +697,7 @@ async def test_create_multiple_choice_question(sim: Sim) -> None:
     assert CreateCb(action="optdone").pack() not in [cb for _, cb, _ in buttons(out)]  # needs ≥2
     assert S.CREATE_CHOICES_DUP in texts(await sim.send(PLAYER, "کباب"))
     out = await sim.send(PLAYER, "قرمه‌سبزی")
-    assert "۲ از حداکثر ۶" in texts(out) and "۴ گزینهٔ دیگر" in texts(out)
+    assert "۲ از حداکثر ۶" in texts(out) and "۴ تای دیگه" in texts(out)
     await sim.send(PLAYER, "پیتزا")
     out = await sim.press(PLAYER, CreateCb(action="optdone").pack())
     labels = [t for t, cb, _ in buttons(out) if cb and cb.startswith("qc:correct")]
@@ -733,19 +733,19 @@ async def test_answer_mixed_quiz_with_choice_buttons(sim: Sim) -> None:
     assert set(picks) == {"قرمز", "آبی", "سبز"}
     assert S.PICK_A_CHOICE in texts(await sim.send(PLAYER, "آبی"))  # typing doesn't answer a choice question
     out = await sim.press(PLAYER, picks["آبی"])
-    assert "انتخاب تو: آبی" in texts(out) and "سؤال ۲ از ۲" in texts(out)
+    assert "انتخابت: آبی" in texts(out) and "سؤال ۲ از ۲" in texts(out)
     assert S.NOT_FOUND in str(await sim.press(PLAYER, picks["قرمز"]))  # old buttons can't change the answer
     out = await sim.send(PLAYER, "تهران")
-    assert "مرور جواب‌ها" in texts(out) and "☑️ آبی" in texts(out) and "☑️ تهران" in texts(out)
+    assert "مرور جوابا" in texts(out) and "☑️ آبی" in texts(out) and "☑️ تهران" in texts(out)
     # Back from the review to question 1: the current choice is shown and «بعدی» is available.
     out = await sim.press(PLAYER, PlayCb(action="qnav", quiz_id=0).pack())
-    assert "انتخاب فعلی تو:</b> آبی" in texts(out)
+    assert "انتخابت:</b> آبی" in texts(out)
     assert PlayCb(action="qnav", quiz_id=1).pack() in [cb for _, cb, _ in buttons(out)]
     # Can't jump past the first unanswered question (here: all answered, so only 0..1 are valid).
     assert S.NOT_FOUND in str(await sim.press(PLAYER, PlayCb(action="qnav", quiz_id=5).pack()))
     out = await sim.press(PLAYER, PlayCb(action="review").pack())
     out = await sim.press(PLAYER, PlayCb(action="submit").pack())
-    assert "قبول شدی" in texts(out)
+    assert "مچ شدین" in texts(out)
 
 
 async def test_multiple_choice_never_reaches_the_ai_judge() -> None:
@@ -839,9 +839,9 @@ async def test_connected_owner_quiz_can_be_retaken_but_not_in_feed(sim: Sim) -> 
     assert S.PLAY_NONE.split("\n")[0] in texts(await sim.send(PLAYER, S.BTN_PLAY))
     # …but the other quiz opens from its link with the note, and can be taken.
     out = texts(await sim.send(PLAYER, f"/start q_{other_code}"))
-    assert "قبلاً با سازندهٔ" in out
+    assert "قبلاً مچ شدین" in out
     out = texts(await answer_quiz(sim, PLAYER, other_id, ["پاییز", "سبز"]))
-    assert "قبول شدی" in out
+    assert "مچ شدین" in out
     # Two passes with the same person: listed once.
     assert texts(await sim.send(PLAYER, S.BTN_UNLOCKS)).count("@the_owner") == 1
     _ = code
@@ -885,12 +885,12 @@ async def test_answering_has_prev_but_no_skipping_ahead(sim: Sim) -> None:
     assert "سؤال ۲ از ۲" in texts(out)
     assert PlayCb(action="qnav", quiz_id=0).pack() in [cb for _, cb, _ in buttons(out)]  # «previous»
     out = await sim.press(PLAYER, PlayCb(action="qnav", quiz_id=0).pack())
-    assert "جواب فعلی تو:</b> شیراز" in texts(out)
+    assert "جوابت:</b> شیراز" in texts(out)
     out = await sim.send(PLAYER, "تهران")  # change it → back to question 2 (still unanswered)
     assert "سؤال ۲ از ۲" in texts(out)
     out = await sim.send(PLAYER, "آبی")
     assert "☑️ تهران" in texts(out)  # review shows the changed answer
-    assert "قبول شدی" in texts(await sim.press(PLAYER, PlayCb(action="submit").pack()))
+    assert "مچ شدین" in texts(await sim.press(PLAYER, PlayCb(action="submit").pack()))
 
 
 async def test_editor_full_crud(sim: Sim) -> None:
@@ -954,7 +954,7 @@ async def test_editor_full_crud(sim: Sim) -> None:
     # The pass mark follows the question count.
     await sim.press(OWNER, ed("setk", o=2))
     out = await sim.press(OWNER, ed("show"))
-    assert "حد قبولی: ۲ از ۲" in texts(out)
+    assert "قبولی با ۲ از ۲" in texts(out)
 
 
 async def send_media(sim: Sim, uid: int, **media: Any) -> list[TelegramMethod[Any]]:
@@ -1064,7 +1064,7 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     # The card says it's anonymous and has one place; passing gives only the prizes, no IDs swapped.
     await make_player(sim)
     out = await sim.send(PLAYER, f"/start q_{code}")
-    assert "ناشناس" in texts(out) and "فقط ۱ قبولی دیگر" in texts(out)
+    assert "ناشناس" in texts(out) and "فقط ۱ مچ دیگه" in texts(out)
     assert "جایزه از سازنده: 📝 متن، 📄 فایل" in texts(out)
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران"])
     to_player = texts(sent_to(out, PLAYER))
@@ -1072,7 +1072,7 @@ async def test_anonymous_quiz_with_prizes_and_capacity(sim: Sim) -> None:
     assert any(isinstance(c, SendDocument) and c.document == "GIFT" for c in out)
     to_owner = texts(sent_to(out, OWNER))
     assert "ناشناس" in to_owner and f"user{PLAYER}" not in to_owner
-    assert "به ۱ قبولی رسید و متوقف شد" in to_owner  # pass limit reached → paused
+    assert "به ۱ مچ رسید و خاموش شد" in to_owner  # pass limit reached → paused
     async with sim.sm() as s:
         a = (await s.execute(select(Attempt))).scalar_one()
         assert a.passed and a.contact_shared is False and a.show_identity is False
@@ -1135,7 +1135,7 @@ async def test_profile_can_change_sex(sim: Sim) -> None:
     out = await sim.press(PLAYER, ProfileCb(action="sex").pack())
     assert "✅ " + S.BTN_MALE in [t for t, _, _ in buttons(out)]
     out = await sim.press(PLAYER, ProfileCb(action="setsex", value="female").pack())
-    assert "پروفایل تو" in texts(out)
+    assert "پروفایلت" in texts(out)
     await sim.press(PLAYER, ProfileCb(action="setsex", value="robot").pack())  # forged value ignored
     async with sim.sm() as s:
         u = await s.get(User, PLAYER)
@@ -1150,7 +1150,7 @@ async def test_descriptive_answer_step_explains_ai_checking(sim: Sim) -> None:
     await sim.press(PLAYER, CreateCb(action="notitle").pack())
     await default_rewards(sim)
     out = texts(await sim.send(PLAYER, "غذای مورد علاقه‌ام چیه؟"))
-    assert "هوش مصنوعی" in out and "مثال" in out and "قیمه هم قبول است" in out
+    assert "هوش مصنوعی" in out and "مثلاً" in out and "قیمه هم قبوله" in out
 
 
 async def test_pass_gives_message_buttons_to_both_sides(sim: Sim) -> None:
@@ -1264,7 +1264,7 @@ async def test_voice_and_round_video_prizes(sim: Sim) -> None:
         sim, OWNER, video_note=VideoNote(file_id="ROUND1", file_unique_id="r1", length=240, duration=5)
     )
     out = await sim.press(OWNER, EdCb(action="asset", quiz=quiz_id, o=1).pack())
-    assert "ویس" in texts(out) and "ویدیو پیام" in texts(out)
+    assert "ویس" in texts(out) and "ویدیو مسیج" in texts(out)
     await make_player(sim)
     await sim.send(PLAYER, f"/start q_{code}")
     out = await answer_quiz(sim, PLAYER, quiz_id, ["تهران", "آبی"])
@@ -1289,7 +1289,7 @@ async def test_deleted_account_starts_fully_fresh(sim: Sim) -> None:
     for _ in range(2):
         await sim.send(PLAYER, f"/start q_{code_a}")
         await answer_quiz(sim, PLAYER, quiz_a, ["شیراز", "قرمز"])
-    assert "همهٔ فرصت‌هایت" in texts(await sim.send(PLAYER, f"/start q_{code_a}"))
+    assert "همهٔ فرصتات" in texts(await sim.send(PLAYER, f"/start q_{code_a}"))
     async with sim.sm() as s, s.begin():
         s.add(Skip(user_id=PLAYER, quiz_id=quiz_b))
         s.add(Bookmark(user_id=PLAYER, quiz_id=quiz_b))
@@ -1299,7 +1299,7 @@ async def test_deleted_account_starts_fully_fresh(sim: Sim) -> None:
 
     # Delete, then sign up again: every step is asked from scratch.
     await sim.press(PLAYER, ProfileCb(action="delok").pack())
-    assert "جنسیتت" in texts(await sim.send(PLAYER, "/start"))
+    assert "آقایی یا خانم" in texts(await sim.send(PLAYER, "/start"))
     await sim.press(PLAYER, OnboardCb(action="sex", value="female").pack())
     await sim.press(PLAYER, OnboardCb(action="prov", value="skip").pack())
     assert S.ONBOARD_DONE in texts(await sim.press(PLAYER, OnboardCb(action="name", value="skip").pack()))
@@ -1321,7 +1321,7 @@ async def test_deleted_account_starts_fully_fresh(sim: Sim) -> None:
     assert dealt == {quiz_a, quiz_b}
     # A fresh try works (attempt numbers stay unique in the DB).
     out = await answer_quiz(sim, PLAYER, quiz_a, ["تهران", "آبی"])
-    assert "قبول شدی" in texts(out)
+    assert "مچ شدین" in texts(out)
 
     # …while everything is still in the DB, the old profile included.
     async with sim.sm() as s:
@@ -1346,7 +1346,7 @@ async def test_creator_insights_hide_takers_unless_they_choose(sim: Sim) -> None
     await answer_quiz(sim, NEWBIE, quiz_id, ["تهران", "آبی"], reveal=True)
 
     out = texts(await sim.press(OWNER, EdCb(action="ins", quiz=quiz_id).pack()))
-    assert "افراد: ۲" in out and "تلاش‌ها: ۲" in out and "قبولی‌ها: ۱ (۵۰٪)" in out
+    assert "آدما: ۲" in out and "بازی‌ها: ۲" in out and "مچ‌ها: ۱ (۵۰٪)" in out
     assert "— ۱۰۰٪" in out and "— ۵۰٪" in out  # per question: Q1 all right, Q2 half
     assert f"user{NEWBIE}" in out and f"user{PLAYER}" not in out and "ناشناس ۱" in out
 
@@ -1423,7 +1423,7 @@ async def test_admin_limit_override_applies_to_that_user_only(sim: Sim) -> None:
 
     out = await sim.send(PLAYER, f"/start q_{code}")
     out = await sim.press(PLAYER, start_cb(quiz_id))
-    assert "سهمیهٔ امروزت (۰ کوییز)" in texts(out)  # their own quota
+    assert "بازی‌های امروزت (۰ تا)" in texts(out)  # their own quota
     await sim.send(NEWBIE, f"/start q_{code}")
     out = await sim.press(NEWBIE, start_cb(quiz_id))
     assert S.BTN_SHOW_ME in [t for t, _, _ in buttons(out)]  # everyone else: the global quota

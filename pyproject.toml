@@ -1,5 +1,5 @@
 [project]
-name = "gapquiz-bot"
+name = "singim-bot"
 version = "0.1.0"
 description = "Persian Telegram bot that connects people through questions"
 requires-python = ">=3.12,<3.13"
